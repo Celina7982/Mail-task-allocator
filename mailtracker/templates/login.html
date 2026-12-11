@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<div class="card" style="max-width:400px;margin:60px auto">
+  <h1>Task Tracker</h1>
+  <p class="muted">Sign in with your Avemel work account.</p>
+  {% if ms_login %}
+  <a class="btn" style="display:flex;justify-content:center;align-items:center;gap:10px;padding:10px;margin:14px 0"
+     href="{{ url_for('login_microsoft', next=request.args.get('next', '')) }}">
+    <svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><rect width="10" height="10" fill="#f25022"/><rect x="11" width="10" height="10" fill="#7fba00"/><rect y="11" width="10" height="10" fill="#00a4ef"/><rect x="11" y="11" width="10" height="10" fill="#ffb900"/></svg>
+    Sign in with Microsoft</a>
+  {% endif %}
+  {% if password_login %}
+  {% if ms_login %}<p class="muted" style="text-align:center;font-size:12px">or use a tracker password</p>{% endif %}
+  {% if no_users and not ms_login %}
+  <p class="warn">No passwords are set yet. On the tracker PC run:<br>
+  <code>python -m mailtracker set-password you@company.com</code></p>
+  {% endif %}
+  <form method="post" style="display:flex;flex-direction:column;gap:10px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input name="email" type="email" placeholder="Email" required {{ 'autofocus' if not ms_login }}>
+    <input name="password" type="password" placeholder="Password" required>
+    <button type="submit" style="{{ 'background:transparent;color:var(--brand)' if ms_login }}">Sign in</button>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

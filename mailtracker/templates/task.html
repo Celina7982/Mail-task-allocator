@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, status, due, people_select, alloc_select %}
+{% block title %}{{ t.title }}{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('tracker', email=t.staff_email) if t.staff_email in g.visible else url_for('tracker', email=g.user.email) }}">← {{ t.staff_name if t.staff_email in g.visible else 'My tasks' }}</a></p>
+<h1>{{ t.title }}</h1>
+<p>{{ prio(t.priority) }} {{ status(t.status) }} {% if t.needs_delegation %}<span class="chip p-deleg">awaiting delegation</span>{% endif %}
+  &nbsp; Due {{ due(t, today) }}
+  <span class="muted">· start by {{ t.planned_start|nice_date }} · {{ t.estimated_hours }}h estimated</span></p>
+<p><b>Lead:</b> {{ t.staff_name }}{% if owner and owner.title %} <span class="muted">({{ owner.title }})</span>{% endif %}
+  {% if t.delegated_by %}<span class="muted"> · delegated by {{ t.delegated_by }} {{ t.delegated_at|short(10) }}</span>{% endif %}
+  &nbsp; <b>Team:</b> {% for m in members %}{{ m.name }}{{ ', ' if not loop.last }}{% else %}<span class="muted">just the lead</span>{% endfor %}</p>
+{% if t.due_reason %}<p class="muted">Deadline basis: “{{ t.due_reason }}”</p>{% endif %}
+{% if t.description and not manage %}<div class="card" style="white-space:pre-wrap">{{ t.description }}</div>{% endif %}
+
+{% if manage %}
+<h2>Allocate / team</h2>
+<div class="card">
+  {% if t.needs_delegation %}<p class="muted" style="margin-top:0">Routed to {{ t.staff_name }} as manager to allocate.{% if t.allocation_note %} {{ t.allocation_note }}.{% endif %}</p>{% endif %}
+  <form class="row" method="post" action="{{ url_for('delegate_task', task_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Allocate to {% if best %}(recommended: {{ best.person.name }}){% else %}<span class="bad">(nobody has room before the due date)</span>{% endif %}{{ alloc_select('staff_email', cands, best.email if best else (t.suggested_email or '')) }}</label>
+    <label>Also include{{ people_select('members', people, multiple=true) }}</label>
+    <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="stay" value="1" checked> keep {{ t.staff_name.split()[0] }} on the task team</label>
+    <button type="submit">Allocate</button>
+  </form>
+  <p class="muted" style="font-size:12px;margin:4px 0 0">✓ has time before the due date · ⚠ would be overloaded — you'll be asked to confirm, pick someone else, or move the due date.</p>
+  <div class="box">
+    <b>Team members</b>
+    <ul style="margin:6px 0">
+    {% for m in members %}
+      <li>{{ m.name }} <span class="muted">{{ m.title }}</span>
+        <form class="inline" method="post" action="{{ url_for('task_members', task_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="remove" value="{{ m.email }}">
+          <button type="submit" style="background:transparent;color:var(--red);border:0;padding:0 6px">remove</button></form></li>
+    {% else %}<li class="muted">No team members yet.</li>{% endfor %}
+    </ul>
+    <form class="row" method="post" action="{{ url_for('task_members', task_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Add team members (Ctrl-click for several){{ people_select('members', people, multiple=true) }}</label>
+      <button type="submit">Add</button>
+      {% if t.needs_delegation %}<input type="hidden" name="keep" value="1">{% endif %}
+    </form>
+    {% if t.needs_delegation %}<p class="muted" style="font-size:12px;margin:4px 0 0">Adding members here keeps {{ t.staff_name.split()[0] }} as lead and clears “awaiting delegation”.</p>{% endif %}
+  </div>
+</div>
+{% endif %}
+
+<h2>Update</h2>
+<form class="card" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if manage %}
+  <p><label class="muted" style="display:block;font-size:12px">Title<input name="title" value="{{ t.title }}" style="width:100%"></label></p>
+  <p><label class="muted" style="display:block;font-size:12px">Details<textarea name="description" rows="5" style="width:100%">{{ t.description or '' }}</textarea></label></p>
+  {% endif %}
+  <div class="row">
+    <label>Status<select name="status">{% for s in STATUSES %}<option value="{{ s }}" {{ 'selected' if s == t.status }}>{{ s.replace('_',' ') }}</option>{% endfor %}</select></label>
+    {% if manage %}
+    <label>Priority<select name="priority">{% for p in PRIORITIES %}<option {{ 'selected' if p == t.priority }}>{{ p }}</option>{% endfor %}</select></label>
+    <label>Due date<input type="date" name="due_date" value="{{ t.due_date }}"></label>
+    <label>Hours<input type="number" step="0.25" min="0.25" name="estimated_hours" value="{{ t.estimated_hours }}" style="width:80px"></label>
+    <label>Lead{{ people_select('staff_email', people, t.staff_email) }}</label>
+    {% endif %}
+  </div>
+  <p><label class="muted" style="display:block;font-size:12px">Note<textarea name="note" rows="2" style="width:100%"></textarea></label></p>
+  <button type="submit">Save</button>
+</form>
+
+{% if mail %}
+<h2>Source email</h2>
+<div class="card">
+  <p><b>{{ mail.subject }}</b><br><span class="muted">From {{ mail.sender_name }} &lt;{{ mail.sender }}&gt; · to {{ mail.recipients }} · {{ mail.received_at }}</span></p>
+  <pre class="mail">{{ mail.body }}</pre>
+</div>
+{% endif %}
+
+<h2>History</h2>
+<table class="tbl"><tbody>
+{% for e in events %}<tr><td class="muted" style="width:170px">{{ e.at }}</td><td style="width:200px">{{ e.actor }}</td><td><b>{{ e.action }}</b> {{ e.detail }}</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

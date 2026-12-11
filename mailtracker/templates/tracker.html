@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, status, due, people_select %}
+{% block title %}{{ person.name }} – tracker{% endblock %}
+{% block content %}
+<h1>{{ person.name }}</h1>
+<p class="muted">{{ person.title }}{% if person.department %} · {{ person.department }}{% endif %}
+  {% if manager %} · reports to <a href="{{ url_for('tracker', email=manager.email) if manager.email in g.visible else url_for('org_chart') }}">{{ manager.name }}</a>{% endif %}
+  {% if person.job_description %}<br>{{ person.job_description }}{% endif %}</p>
+{% if m.away_until %}<p><span class="chip p-high">On leave until {{ m.away_until.strftime('%a %d %b') }}</span> <span class="muted">New work goes to the manager to allocate.</span></p>{% endif %}
+{% if reports %}<p class="muted">Team: {% for r in reports %}<a href="{{ url_for('tracker', email=r.email) }}">{{ r.name }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+
+<div class="tiles">
+  <div class="tile"><div class="l">Open</div><div class="v">{{ m.open + m.in_progress + m.blocked - m.to_delegate }}</div></div>
+  {% if m.to_delegate %}<div class="tile"><div class="l">To allocate</div><div class="v warn">{{ m.to_delegate }}</div></div>{% endif %}
+  <div class="tile"><div class="l">Overdue</div><div class="v {{ 'bad' if m.overdue }}">{{ m.overdue }}</div></div>
+  <div class="tile"><div class="l">Due this week</div><div class="v">{{ m.due_week }}</div></div>
+  <div class="tile"><div class="l">Team tasks</div><div class="v">{{ m.team_tasks }}</div></div>
+  <div class="tile"><div class="l">Workload</div><div class="v">{{ m.hours }}h</div></div>
+  <div class="tile"><div class="l">Done (30 days)</div><div class="v">{{ m.done30 }}</div></div>
+  <div class="tile"><div class="l">On-time</div><div class="v">{{ m.on_time ~ '%' if m.on_time is not none else '–' }}</div></div>
+</div>
+
+{% if to_delegate %}
+<h2>Awaiting allocation <span class="muted" style="font-weight:400;font-size:13px">— routed to {{ person.name.split()[0] }} as manager; ✓ = has time before the due date, ⚠ = would be overloaded</span></h2>
+{% for item in to_delegate %}{% set next_url = request.path %}{% include "_allocate_card.html" %}{% endfor %}
+{% endif %}
+
+<h2>Timeline (next 3 weeks)</h2>
+<div class="card">
+  {% if timeline %}
+  <div class="days">{% for d in days %}<span title="{{ d }}">{{ d.strftime('%a')[0] }}<br>{{ d.day }}</span>{% endfor %}</div>
+  <div class="gantt">
+  {% for row in timeline %}{% set t = row.task %}
+    <div class="grow">
+      <div class="lbl"><a href="{{ url_for('task', task_id=t.id) }}" title="{{ t.title }}">{{ t.title }}</a></div>
+      <div class="track"><div class="seg {{ t.priority }} {{ 'late' if row.overdue }} {{ 'member' if row.member }}"
+        style="left:{{ row.left }}%;width:{{ row.width }}%"
+        title="{{ 'Team member on ' ~ t.staff_name ~ '\'s task · ' if row.member }}Start by {{ t.planned_start }} · due {{ t.due_date }} · {{ t.estimated_hours }}h"></div></div>
+    </div>
+  {% endfor %}
+  </div>
+  <p class="muted" style="font-size:12px;margin:8px 0 0">Bars run from the start-by date to the due date. Red = urgent or overdue, amber = high priority, faded = a task where {{ person.name.split()[0] }} is a team member.</p>
+  {% else %}<p class="muted">No open tasks.</p>{% endif %}
+</div>
+
+{% macro task_table(rows, show_owner=false) %}
+<div class="scroll"><table class="tbl">
+  <thead><tr><th>Task</th>{% if show_owner %}<th>Lead</th>{% endif %}<th>Team</th><th>Priority</th><th>Status</th><th>Start by</th><th>Due</th><th class="num">Est.</th><th>From</th><th>Update</th></tr></thead>
+  <tbody>
+  {% for t in rows %}
+  <tr>
+    <td><a href="{{ url_for('task', task_id=t.id) }}">{{ t.title }}</a></td>
+    {% if show_owner %}<td>{{ t.staff_name }}</td>{% endif %}
+    <td class="muted">{{ t.member_names or '–' }}</td>
+    <td>{{ prio(t.priority) }}</td><td>{{ status(t.status) }}</td>
+    <td class="muted">{{ t.planned_start|nice_date }}</td>
+    <td>{{ due(t, today) }}</td>
+    <td class="num">{{ t.estimated_hours }}h</td>
+    <td class="muted">{{ t.requester or '–' }}</td>
+    <td><form class="inline" method="post" action="{{ url_for('task', task_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+      <select name="status" onchange="this.form.submit()">
+        {% for s in STATUSES %}<option value="{{ s }}" {{ 'selected' if s == t.status }}>{{ s.replace('_',' ') }}</option>{% endfor %}
+      </select></form></td>
+  </tr>
+  {% else %}<tr><td colspan="10" class="muted">None.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endmacro %}
+
+<h2>Tasks {% if show_done %}<a style="font-size:13px;font-weight:400" href="?">hide older completed</a>{% else %}<a style="font-size:13px;font-weight:400" href="?done=1">show all completed</a>{% endif %}
+  {% if manage %}<a class="btn" style="font-size:13px;font-weight:400;float:right" href="{{ url_for('new_task', **{'for': person.email}) }}">+ New task for {{ person.name.split()[0] }}</a>{% endif %}</h2>
+{{ task_table(tasks) }}
+
+<h2 id="leave">Leave &amp; out of office</h2>
+<div class="card">
+  {% for l in leave_rows %}
+  <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px">
+    <span><b>{{ l.start_date|nice_date }}</b> – <b>{{ l.end_date|nice_date if l.end_date else 'until turned off' }}</b></span>
+    <span class="muted">{{ l.reason or '' }}{% if l.source == 'outlook' %} · from Outlook{% endif %}</span>
+    {% if edit_leave and l.source == 'manual' %}
+    <form class="inline" method="post" action="{{ url_for('delete_leave', leave_id=l.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" style="background:transparent;color:var(--red);border:0;padding:0">remove</button></form>
+    {% endif %}
+  </div>
+  {% else %}<p class="muted" style="margin-top:0">No leave booked. Outlook automatic replies are picked up automatically.</p>{% endfor %}
+  {% if edit_leave %}
+  <form class="row" method="post" action="{{ url_for('add_leave', email=person.email) }}" style="margin-top:8px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>From<input type="date" name="start_date" required min="{{ today }}"></label>
+    <label>To<input type="date" name="end_date"></label>
+    <label style="flex:1;min-width:180px">Reason (optional)<input name="reason" placeholder="Annual leave"></label>
+    <button type="submit">Add leave</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if team_tasks %}
+<h2>Team tasks {{ person.name.split()[0] }} is part of</h2>
+{{ task_table(team_tasks, show_owner=true) }}
+{% endif %}
+{% endblock %}

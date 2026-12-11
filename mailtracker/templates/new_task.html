@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_macros.html" import people_select %}
+{% block title %}New task{% endblock %}
+{% block content %}
+<h1>New task</h1>
+<p class="muted">{% if g.user.role == 'admin' %}As admin you can assign to anyone in the company.{% else %}You can assign to yourself and anyone in your reporting line.{% endif %}</p>
+<form class="card" method="post" style="display:flex;flex-direction:column;gap:12px;max-width:760px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label class="muted" style="font-size:12px">Title<input name="title" required style="width:100%"></label>
+  <label class="muted" style="font-size:12px">Details<textarea name="description" rows="4" style="width:100%"></textarea></label>
+  <div class="row">
+    <label>Lead (assigned to){{ people_select('staff_email', people, preset or g.user.email) }}</label>
+    <label>Team members (optional, Ctrl-click for several){{ people_select('members', people, multiple=true) }}</label>
+  </div>
+  <div class="row">
+    <label>Priority<select name="priority">{% for p in PRIORITIES %}<option {{ 'selected' if p=='normal' }}>{{ p }}</option>{% endfor %}</select></label>
+    <label>Due date<input type="date" name="due_date" min="{{ today }}"></label>
+    <label>Estimated hours<input type="number" step="0.25" min="0.25" name="estimated_hours" value="2" style="width:100px"></label>
+  </div>
+  <p class="muted" style="font-size:12px;margin:0">Leave the due date blank for 5 working days from today.</p>
+  <div><button type="submit">Create task</button></div>
+</form>
+{% endblock %}

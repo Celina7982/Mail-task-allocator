@@ -1,0 +1,148 @@
+staff:
+- name: Executive Example
+  email: ceo@avemel.com
+  role: admin
+  title: Chief Executive Officer
+  department: Executive
+  job_description: Sets fictional company goals, approves priorities, and reviews
+    management decisions.
+  functions:
+  - approval
+  - budget
+  - partnerships
+  - planning
+  - review
+  - strategy
+  manager: null
+  aliases: []
+- name: Operations Example
+  email: naledi@avemel.com
+  role: manager
+  title: Operations Manager
+  department: Operations
+  job_description: Manages sample operations, budgets, approvals, delivery planning,
+    and team schedules.
+  functions:
+  - approve
+  - budget
+  - delivery
+  - logistics
+  - operations
+  - projects
+  - schedule
+  - supplier
+  manager: ceo@avemel.com
+  aliases: []
+- name: Site Example
+  email: thandi@avemel.com
+  role: manager
+  title: Site Supervisor
+  department: Operations
+  job_description: Coordinates sample site inspections, safety checks, stock, and
+    installation work.
+  functions:
+  - site
+  - inspection
+  - safety
+  - installation
+  - materials
+  - site visit
+  manager: ceo@avemel.com
+  aliases: []
+- name: Lindiwe Example
+  email: lindiwe@avemel.com
+  role: staff
+  title: Site Coordinator
+  department: Operations
+  job_description: Coordinates fictional site orders, photos, inventory, materials,
+    and visit schedules.
+  functions:
+  - checklist
+  - delivery note
+  - inventory
+  - materials
+  - order
+  - orders
+  - photos
+  - site photos
+  - site visit
+  - tiles
+  manager: kabelo@avemel.com
+  aliases: []
+- name: Kabelo Example
+  email: kabelo@avemel.com
+  role: manager
+  title: Project Coordination Manager
+  department: Operations
+  job_description: Coordinates fictional site projects, material planning, schedules,
+    and team delivery.
+  functions:
+  - operations
+  - projects
+  - schedule
+  - materials
+  - inventory
+  - delivery
+  manager: thandi@avemel.com
+  aliases: []
+- name: Accounts Example
+  email: sipho@avemel.com
+  role: staff
+  title: Accountant
+  department: Finance
+  job_description: Processes fictional invoices and receipts, reconciles accounts,
+    and prepares tax records.
+  functions:
+  - invoice
+  - statement
+  - payroll
+  - vat
+  - tax
+  - reconciliation
+  - receipt
+  manager: naledi@avemel.com
+  aliases:
+  - accounts@avemel.com
+- name: Sales Example
+  email: priya@avemel.com
+  role: staff
+  title: Sales and Client Liaison
+  department: Sales
+  job_description: Handles sample client enquiries, proposals, quotations, meetings,
+    and follow-up.
+  functions:
+  - enquiry
+  - proposal
+  - quote
+  - client
+  - lead
+  - meeting
+  - pricing
+  - tender
+  - brochure
+  manager: ceo@avemel.com
+  aliases:
+  - sales@avemel.com
+  - info@avemel.com
+- name: Systems Example
+  email: johan@avemel.com
+  role: staff
+  title: IT and Systems Administrator
+  department: IT
+  job_description: Supports fictional accounts, devices, networks, software, printers,
+    and backups.
+  functions:
+  - laptop
+  - password
+  - network
+  - email account
+  - software
+  - licence
+  - printer
+  - backup
+  - access
+  - server
+  manager: thandi@avemel.com
+  aliases:
+  - it@avemel.com
+  - hello@avemel.com

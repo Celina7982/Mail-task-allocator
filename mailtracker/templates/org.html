@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Organogram{% endblock %}
+{% block content %}
+<h1>Organogram</h1>
+<p class="muted">{{ n }} active staff. Teams and reporting lines decide who managers can see, assign to and delegate to.
+  <a href="{{ url_for('org_template') }}">Download a blank template</a>{% if g.user.role in ('admin','manager') %} · <a href="{{ url_for('org_export') }}">Export current organogram</a>{% endif %}</p>
+
+{% macro node(n) %}{% set p = n.person %}
+<li><span class="node">
+  {% if p.email in g.visible %}<a href="{{ url_for('tracker', email=p.email) }}"><b>{{ p.name }}</b></a>{% else %}<b>{{ p.name }}</b>{% endif %}
+  <span class="muted">{{ p.title }}{% if p.department %} · {{ p.department }}{% endif %}</span>
+  {% if p.role != 'staff' %}<span class="chip">{{ p.role }}</span>{% endif %}
+  {% if p.email in g.visible %}<span class="chip" title="Open tasks">{{ counts.get(p.email, 0) }} open</span>{% endif %}
+</span>
+{% if n.children %}<ul>{% for c in n.children %}{{ node(c) }}{% endfor %}</ul>{% endif %}
+</li>
+{% endmacro %}
+<div class="card"><ul class="tree">{% for n in tree %}{{ node(n) }}{% endfor %}</ul></div>
+
+{% if g.user.role == 'admin' %}
+<h2>Import organogram</h2>
+<div class="card">
+  <p style="margin-top:0">Upload a CSV or Excel file with one row per person. Required columns: <b>name</b>, <b>email</b>.
+  Recommended: <b>title</b>, <b>department</b>, <b>reports to</b> (manager's email or full name), <b>job description</b>, <b>functions</b> (keywords, separated by ;), <b>aliases</b> (shared mailboxes), <b>role</b> (admin / manager / staff).</p>
+  <p class="muted">Anyone with direct reports becomes a manager automatically. Details left blank keep their current values. People missing from the file are deactivated, but their task history is kept. You see a preview before anything changes.</p>
+  <form method="post" action="{{ url_for('org_import') }}" enctype="multipart/form-data" class="row"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="file" name="file" accept=".csv,.xlsx,.xlsm" required>
+    <button type="submit">Preview import</button>
+  </form>
+</div>
+
+{% if pending %}
+<h2 id="pending">Preview: {{ pending.filename }}</h2>
+<div class="card">
+  {% for note in pending.notes %}<p class="warn" style="margin:4px 0">{{ note }}</p>{% endfor %}
+  <div class="scroll"><table class="tbl" style="margin:10px 0">
+    <thead><tr><th>Name</th><th>Email</th><th>Title</th><th>Department</th><th>Reports to</th><th>Role</th><th>Active</th><th></th></tr></thead>
+    <tbody>{% for p in pending.preview %}
+      <tr><td>{{ p.name }}</td><td>{{ p.email }}</td><td>{{ p.title }}</td><td>{{ p.department }}</td><td>{{ p.manager or '–' }}</td><td>{{ p.role }}</td>
+      <td>{{ 'Yes' if p.active else 'No' }}</td><td>{% if p.change %}<span class="chip {{ 'p-deleg' if p.change == 'new' else 'p-high' }}">{{ p.change }}</span>{% endif %}</td></tr>
+    {% endfor %}</tbody></table></div>
+  <form method="post" action="{{ url_for('org_import') }}" class="row"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" name="confirm" value="1">Apply import</button>
+    <button type="submit" name="cancel" value="1" style="background:transparent;color:var(--ink);border-color:var(--line)">Cancel</button>
+  </form>
+  <p class="muted" style="font-size:12px">Applying rewrites staff.yaml (the old one is backed up) and takes effect immediately for mail routing and access.</p>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

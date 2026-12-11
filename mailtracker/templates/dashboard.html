@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, status, due %}
+{% block title %}Oversight{% endblock %}
+{% block content %}
+<h1>Team oversight</h1>
+<form class="row" method="get" style="margin:4px 0 0">
+  <span class="muted">Live from the catch-all mailbox · {{ rows|length }} people · as of {{ today|nice_date }} ·</span>
+  <label style="flex-direction:row;align-items:center;gap:6px">Team
+    <select name="team" onchange="this.form.submit()">
+      <option value="">Everyone I oversee</option>
+      {% for p in teams %}<option value="{{ p.email }}" {{ 'selected' if p.email == team }}>{{ p.name }}'s team</option>{% endfor %}
+    </select></label>
+</form>
+
+{% if to_allocate %}
+<h2 style="margin-top:16px">Awaiting allocation <span class="muted" style="font-weight:400;font-size:13px">— {{ n_waiting }} main task{{ 's' if n_waiting != 1 }} routed to managers. ✓ = has time before the due date, ⚠ = would be overloaded</span></h2>
+{% for item in to_allocate %}{% set next_url = request.full_path %}{% include "_allocate_card.html" %}{% endfor %}
+{% endif %}
+
+{% if cover %}
+<h2 style="margin-top:16px">Cover needed <span class="muted" style="font-weight:400;font-size:13px">— open work whose lead is on leave before it's due</span></h2>
+{% for item in cover %}{% set next_url = request.full_path %}
+<p class="muted" style="margin:6px 0 2px">{{ item.t.staff_name }} is away {{ item.away[0].strftime('%d %b') }} – {{ item.away[1].strftime('%d %b') }}{% if item.away[2] %} ({{ item.away[2] }}){% endif %}</p>
+{% include "_allocate_card.html" %}{% endfor %}
+{% endif %}
+
+<div class="tiles">
+  <div class="tile"><div class="l">Open</div><div class="v">{{ tot.open + tot.in_progress + tot.blocked }}</div></div>
+  <div class="tile"><div class="l">Overdue</div><div class="v {{ 'bad' if tot.overdue }}">{{ tot.overdue }}</div></div>
+  <div class="tile"><div class="l">Due this week</div><div class="v">{{ tot.due_week }}</div></div>
+  <div class="tile"><div class="l">At risk</div><div class="v {{ 'warn' if tot.at_risk }}">{{ tot.at_risk }}</div></div>
+  <div class="tile"><div class="l">Awaiting allocation</div><div class="v {{ 'warn' if tot.to_delegate }}">{{ tot.to_delegate }}</div></div>
+  <div class="tile"><div class="l">Blocked</div><div class="v">{{ tot.blocked }}</div></div>
+  <div class="tile"><div class="l">Done (30 days)</div><div class="v">{{ tot.done30 }}</div></div>
+  <div class="tile"><div class="l">On-time rate</div><div class="v">{{ tot.on_time ~ '%' if tot.on_time is not none else '–' }}</div></div>
+</div>
+
+<h2>Productivity by staff member</h2>
+<div class="scroll">
+<table class="tbl">
+  <thead><tr><th>Staff</th><th>Department</th><th>Title</th><th class="num">Open</th><th class="num">In progress</th>
+  <th class="num">Blocked</th><th class="num">Overdue</th><th class="num">At risk</th><th class="num">Done 30d</th>
+  <th class="num">On time</th><th class="num">Avg days</th><th class="num">Free (10 days)</th><th>Workload (next 10 days)</th></tr></thead>
+  <tbody>
+  {% for r in rows %}{% set m = r.m %}
+  <tr>
+    <td><span class="dot {{ m.health }}"></span><a href="{{ url_for('tracker', email=r.staff.email) }}">{{ r.staff.name }}</a></td>
+    <td class="muted">{{ r.staff.department or '–' }}</td>
+    <td class="muted">{{ r.staff.title }}{% if r.m.to_delegate %} <span class="chip p-deleg" title="Tasks waiting for this manager to allocate">{{ r.m.to_delegate }} to allocate</span>{% endif %}</td>
+    <td class="num">{{ m.open }}</td><td class="num">{{ m.in_progress }}</td><td class="num">{{ m.blocked }}</td>
+    <td class="num {{ 'bad' if m.overdue }}">{{ m.overdue }}</td>
+    <td class="num {{ 'warn' if m.at_risk }}">{{ m.at_risk }}</td>
+    <td class="num">{{ m.done30 }}</td>
+    <td class="num">{{ m.on_time ~ '%' if m.on_time is not none else '–' }}</td>
+    <td class="num">{{ m.cycle_days if m.cycle_days is not none else '–' }}</td>
+    <td class="num {{ 'bad' if m.free10 < 1 }}">{{ m.free10 }}h</td>
+    <td><div style="display:flex;gap:8px;align-items:center">
+      <div class="bar" style="flex:1"><span class="{{ 'hot' if m.utilisation > 100 }}" style="width:{{ [m.utilisation,100]|min }}%"></span></div>
+      <span class="muted" style="white-space:nowrap">{{ m.hours }}h · {{ m.utilisation }}%</span></div></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted" style="font-size:12px">Dot: red = overdue work or over capacity · amber = at-risk/blocked work, tasks awaiting allocation, or above 85% load · green = on track. Avg days = average time from email to completion.</p>
+
+<h2>Weekly throughput</h2>
+<div class="card">
+  <div class="weeks">
+  {% for w in weeks %}
+    <div class="week" title="{{ w.created }} created, {{ w.done }} completed">
+      <div class="pair">
+        <div class="b c" style="height:{{ (100 * w.created / peak)|round }}%"></div>
+        <div class="b d" style="height:{{ (100 * w.done / peak)|round }}%"></div>
+      </div>
+      <small>{{ w.done }}/{{ w.created }}</small><small>{{ w.label }}</small>
+    </div>
+  {% endfor %}
+  </div>
+  <p class="muted" style="font-size:12px;margin:8px 0 0"><span class="dot" style="background:var(--muted);opacity:.45"></span>tasks created &nbsp; <span class="dot green"></span>tasks completed (completed/created per week)</p>
+</div>
+
+<h2>Needs attention</h2>
+{% if attention %}
+<div class="scroll"><table class="tbl">
+  <thead><tr><th>Task</th><th>Owner</th><th>Priority</th><th>Status</th><th>Due</th><th>Requested by</th></tr></thead>
+  <tbody>{% for t in attention %}
+  <tr><td><a href="{{ url_for('task', task_id=t.id) }}">{{ t.title }}</a></td>
+  <td><a href="{{ url_for('tracker', email=t.staff_email) }}">{{ t.staff_name }}</a></td>
+  <td>{{ prio(t.priority) }}</td><td>{{ status(t.status) }}{% if t.needs_delegation %} <span class="chip p-deleg">to allocate</span>{% endif %}</td><td>{{ due(t, today) }}</td>
+  <td class="muted">{{ t.requester or '–' }}</td></tr>
+  {% endfor %}</tbody></table></div>
+{% else %}<p class="muted">Nothing overdue, blocked or at risk.</p>{% endif %}
+
+{% if recent_mail %}
+<h2>Latest processed mail</h2>
+<div class="scroll"><table class="tbl">
+  <thead><tr><th>Received</th><th>From</th><th>Subject</th><th>Result</th></tr></thead>
+  <tbody>{% for e in recent_mail %}
+  <tr><td class="muted">{{ e.received_at|short }}</td><td>{{ e.sender }}</td><td>{{ e.subject }}</td>
+  <td>{% if e.error %}<span class="bad">error</span>{% elif e.actionable %}<span class="chip s-done">task</span>{% else %}<span class="muted">no action</span>{% endif %}
+  <span class="muted">({{ e.engine or '–' }})</span></td></tr>
+  {% endfor %}</tbody></table></div>
+{% endif %}
+{% endblock %}

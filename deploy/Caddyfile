@@ -1,0 +1,29 @@
+# Caddy reverse proxy for the tracker on the office server.
+# Download caddy.exe from https://caddyserver.com/download and run:  caddy run --config deploy\Caddyfile
+#
+# Option A (recommended): a real certificate for tasks.intranet-avemel.com using a DNS challenge.
+#   Point tasks.intranet-avemel.com at the server's INTERNAL IP (internal DNS or your DNS host),
+#   then use the Caddy build with your DNS provider's plugin, comment out tls internal,
+#   and uncomment the tls block. Protect the DNS token in the Caddy service environment.
+#
+# Option B: Caddy's own internal certificate. Works immediately, but install Caddy's root
+#   certificate on staff PCs (Group Policy) or browsers will warn. This is the default below.
+
+tasks.intranet-avemel.com {
+	# tls {
+	#	dns cloudflare {env.CF_API_TOKEN}
+	# }
+	tls internal
+	reverse_proxy 127.0.0.1:5000 {
+		# /health is authenticated by the application using Authorization: Bearer.
+		# Pass that header unchanged; never substitute a shared proxy credential.
+		header_up Authorization {http.request.header.Authorization}
+		header_up -X-Forwarded-Authorization
+		header_up -X-Original-Authorization
+		header_up -X-Health-Token
+		# One local proxy hop: overwrite any client-supplied forwarding headers.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {http.request.host}
+	}
+}

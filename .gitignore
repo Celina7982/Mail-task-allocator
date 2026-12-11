@@ -1,0 +1,94 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/
+*.db
+config.yaml
+staff.yaml
+.env
+
+# Real company staff data stays on the tracker PC, not in git
+avemel-group-organogram.csv
+
+# Local testing and development
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+
+# Additional environment and secret files
+.env.*
+config.local.yaml
+*.pem
+*.pfx
+
+# Secret stores and credential material
+secrets/
+**/secrets/
+*.key
+*.p12
+*.crt
+*.cer
+*.token
+*.secret
+*.cred
+*.credential
+*.credentials
+credentials/
+**/credentials/
+credential-store/
+token.*
+secret.*
+id_rsa
+id_ed25519
+*.p8
+*.der
+*.jks
+*.keystore
+*.ppk
+*.asc
+
+# Keep real configuration private while allowing reviewed examples.
+config.*.yaml
+!config.example.yaml
+staff.*.yaml
+!staff.example.yaml
+!staff.demo.example.yaml
+
+# SQLite databases, sidecars, runtime data, and raw company mail.
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.db-journal
+*.sqlite-journal
+*.sqlite3-journal
+logs/
+*.eml
+*.msg
+*.mime
+*.pst
+
+# Historical, generated, and protected evidence artifacts.
+*.bak
+*.bak-*
+*.before
+*.before-*
+*.orig
+*.rej
+*.old
+development-backups/
+audit-backups/
+backups/
+releases/
+reports/
+scripts/deployment/archive/
+AvemelTaskTracker-*.zip
+
+# Temporary pytest and local test output.
+.pytest-*/
+.test-tmp/
+test-results/

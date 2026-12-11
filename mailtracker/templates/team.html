@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_macros.html" import prio, status, due %}
+{% block title %}Team board{% endblock %}
+{% block content %}
+<h1>Team board</h1>
+<form class="row" method="get" style="margin:4px 0 14px">
+  <span class="muted">Everything each person is working on, from their own mailbox and from managers.</span>
+  <label style="flex-direction:row;align-items:center;gap:6px">Team
+    <select name="team" onchange="this.form.submit()">
+      <option value="">Everyone I oversee</option>
+      {% for p in teams %}<option value="{{ p.email }}" {{ 'selected' if p.email == team }}>{{ p.name }}'s team</option>{% endfor %}
+    </select></label>
+  <label style="flex-direction:row;align-items:center;gap:6px">Person
+    <select name="person" onchange="this.form.submit()">
+      <option value="">All</option>
+      {% for p in everyone %}<option value="{{ p.email }}" {{ 'selected' if p.email == person }}>{{ p.name }}</option>{% endfor %}
+    </select></label>
+  <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="done" value="1" {{ 'checked' if show_done }} onchange="this.form.submit()"> include all completed</label>
+</form>
+
+{% for b in boards %}{% set p = b.person %}{% set m = b.m %}
+<div class="card" style="margin-bottom:14px">
+  <div style="display:flex;gap:12px;align-items:baseline;flex-wrap:wrap">
+    <span class="dot {{ m.health }}"></span>
+    <a href="{{ url_for('tracker', email=p.email) }}"><b style="font-size:16px">{{ p.name }}</b></a>
+    <span class="muted">{{ p.title }}{% if p.department %} · {{ p.department }}{% endif %}</span>
+    <span class="sp" style="flex:1"></span>
+    <span class="chip">{{ m.open + m.in_progress + m.blocked }} open</span>
+    {% if m.away_until %}<span class="chip p-high">on leave until {{ m.away_until.strftime('%d %b') }}</span>{% endif %}
+    {% if m.overdue %}<span class="chip p-urgent">{{ m.overdue }} overdue</span>{% endif %}
+    {% if m.to_delegate %}<span class="chip p-deleg">{{ m.to_delegate }} to allocate</span>{% endif %}
+    <span class="chip {{ 'p-urgent' if m.free10 < 1 }}" title="Free working hours in the next 10 working days">{{ m.free10 }}h free (10 days)</span>
+    <a class="btn" style="font-size:12px;padding:3px 8px" href="{{ url_for('new_task', **{'for': p.email}) }}">+ task</a>
+  </div>
+  {% if b.tasks %}
+  <div class="scroll" style="margin-top:10px"><table class="tbl">
+    <thead><tr><th>Task</th><th>Role</th><th>Priority</th><th>Status</th><th>Start by</th><th>Due</th><th class="num">Est.</th><th>From</th></tr></thead>
+    <tbody>{% for t in b.tasks %}
+      <tr>
+        <td><a href="{{ url_for('task', task_id=t.id) }}">{{ t.title }}</a></td>
+        <td class="muted">{% if t.staff_email == p.email %}lead{% if t.member_names %} · with {{ t.member_names }}{% endif %}{% else %}team member · lead {{ t.staff_name }}{% endif %}</td>
+        <td>{{ prio(t.priority) }}</td>
+        <td>{{ status(t.status) }}{% if t.needs_delegation %} <span class="chip p-deleg">to allocate</span>{% endif %}</td>
+        <td class="muted">{{ t.planned_start|nice_date }}</td>
+        <td>{{ due(t, today) }}</td>
+        <td class="num">{{ t.estimated_hours }}h</td>
+        <td class="muted">{{ t.requester or '–' }}</td>
+      </tr>
+    {% endfor %}</tbody></table></div>
+  {% else %}<p class="muted" style="margin:8px 0 0">No current tasks.</p>{% endif %}
+</div>
+{% else %}<p class="muted">No one in this view.</p>{% endfor %}
+{% endblock %}

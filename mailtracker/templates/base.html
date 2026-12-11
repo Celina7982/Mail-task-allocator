@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Task Tracker{% endblock %}</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--ink:#1d2330;--muted:#677084;--line:#e1e4ea;--brand:#2456d6;
+--red:#c9372c;--amber:#b7791f;--green:#23855a;--chip:#eef1f6}
+@media (prefers-color-scheme:dark){:root{--bg:#14171d;--card:#1d2129;--ink:#e6e9ef;--muted:#99a2b3;
+--line:#2d333f;--brand:#6d93ff;--red:#ef6b60;--amber:#e0a84a;--green:#4cc28b;--chip:#272d38}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+a{color:var(--brand);text-decoration:none}a:hover{text-decoration:underline}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:10px 20px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+header .brand{font-weight:700}header .sp{flex:1}
+main{max-width:1280px;margin:0 auto;padding:20px 16px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:24px 0 10px}.muted{color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:16px 0}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.tile .v{font-size:26px;font-weight:700}.tile .l{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.tbl{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tbl th,.tbl td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.tbl th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em;background:var(--chip)}
+.tbl tr:last-child td{border-bottom:0}.num{text-align:right!important;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+.chip{display:inline-block;padding:1px 8px;border-radius:99px;background:var(--chip);font-size:12px;white-space:nowrap}
+.p-urgent{background:var(--red);color:#fff}.p-high{background:var(--amber);color:#fff}
+.s-done{color:var(--green)}.s-blocked{color:var(--red)}.s-in_progress{color:var(--brand)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.dot.red{background:var(--red)}.dot.amber{background:var(--amber)}.dot.green{background:var(--green)}
+.bad{color:var(--red);font-weight:600}.warn{color:var(--amber);font-weight:600}
+.bar{height:8px;background:var(--chip);border-radius:4px;overflow:hidden;min-width:80px}
+.bar>span{display:block;height:100%;background:var(--brand)}.bar>span.hot{background:var(--red)}
+.weeks{display:flex;gap:10px;align-items:flex-end;height:140px;padding-top:10px}
+.week{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end}
+.week .pair{display:flex;gap:3px;align-items:flex-end;height:100%}
+.week .b{width:14px;border-radius:3px 3px 0 0}.b.c{background:var(--muted);opacity:.45}.b.d{background:var(--green)}
+.week small{color:var(--muted);font-size:11px}
+.gantt{position:relative}.grow{display:flex;align-items:center;border-bottom:1px solid var(--line);min-height:30px}
+.grow .lbl{width:260px;flex:none;padding-right:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grow .track{position:relative;flex:1;height:30px;background:repeating-linear-gradient(90deg,transparent 0 calc(100%/21 - 1px),var(--line) calc(100%/21 - 1px) calc(100%/21))}
+.grow .seg{position:absolute;top:7px;height:16px;border-radius:4px;background:var(--brand);opacity:.85}
+.seg.urgent{background:var(--red)}.seg.high{background:var(--amber)}.seg.late{background:var(--red);opacity:1;outline:2px solid var(--red)}
+.days{display:flex;margin-left:260px;font-size:11px;color:var(--muted)}.days span{flex:1;text-align:center}
+form.inline{display:inline}input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+button,.btn{background:var(--brand);color:#fff;border-color:var(--brand);cursor:pointer;padding:6px 12px;border-radius:6px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.flash{background:var(--red);color:#fff;padding:8px 12px;border-radius:6px;margin-bottom:12px}.flash.ok{background:var(--green)}
+.p-deleg{background:var(--brand);color:#fff}.seg.member{opacity:.45}
+.tree,.tree ul{list-style:none;margin:0;padding-left:22px}.tree{padding-left:0}
+.tree li{position:relative;padding:4px 0}.tree ul li::before{content:"";position:absolute;left:-14px;top:0;bottom:50%;border-left:1px solid var(--line);border-bottom:1px solid var(--line);width:10px}
+.node{display:inline-flex;gap:8px;align-items:baseline;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+.box{border:1px dashed var(--line);border-radius:8px;padding:10px 12px;margin:8px 0}
+select[multiple]{min-width:220px;min-height:90px}
+pre.mail{white-space:pre-wrap;background:var(--chip);padding:12px;border-radius:8px;max-height:420px;overflow:auto}
+@media (max-width:700px){.grow .lbl{width:130px}.days{margin-left:130px}}
+</style>
+</head>
+<body>
+{% if g.user %}
+<header>
+  <span class="brand">Task Tracker</span>
+  {% if g.user.role in ('admin','manager') %}<a href="{{ url_for('dashboard') }}">Oversight</a>
+  <a href="{{ url_for('team_board') }}">Team board</a>{% endif %}
+  <a href="{{ url_for('tracker', email=g.user.email) }}">My tasks</a>
+  {% if g.user.role in ('admin','manager') %}<a href="{{ url_for('new_task') }}">New task</a>{% endif %}
+  <a href="{{ url_for('org_chart') }}">Organogram</a>
+  {% if g.user.role == 'admin' %}<a href="{{ url_for('emails') }}">Mail log</a>{% endif %}
+  <a href="{{ url_for('export') }}">Export CSV</a>
+  <span class="sp"></span>
+  <span class="muted">{{ g.user.name }} ({{ g.user.role }})</span>
+  <form class="inline" method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Sign out</button>
+  </form>
+</header>
+{% endif %}
+<main>
+{% for cat, m in get_flashed_messages(with_categories=true) %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

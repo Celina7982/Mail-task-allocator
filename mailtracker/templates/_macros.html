@@ -1,0 +1,22 @@
+{% macro prio(p) %}<span class="chip p-{{ p }}">{{ p }}</span>{% endmacro %}
+{% macro status(s) %}<span class="chip s-{{ s }}">{{ s.replace('_',' ') }}</span>{% endmacro %}
+{% macro due(t, today) %}
+  {% if t.status != 'done' and t.due_date < today %}<span class="bad">{{ t.due_date|nice_date }} (overdue)</span>
+  {% elif t.status != 'done' and t.due_date == today %}<span class="warn">Today</span>
+  {% else %}{{ t.due_date|nice_date }}{% endif %}
+  {% if t.due_source == 'email' %}<span class="chip" title="{{ t.due_reason }}">from email</span>{% endif %}
+  {% if t.at_risk and t.status != 'done' %}<span class="chip p-high" title="Open workload exceeds the hours left before this due date">at risk</span>{% endif %}
+{% endmacro %}
+{% macro people_select(name, people, selected='', multiple=false, blank=false) %}
+<select name="{{ name }}" {{ 'multiple' if multiple }}>
+  {% if blank %}<option value="">—</option>{% endif %}
+  {% for p in people %}<option value="{{ p.email }}" {{ 'selected' if p.email == selected }}>{{ p.name }}{% if p.title %} · {{ p.title }}{% endif %}</option>{% endfor %}
+</select>
+{% endmacro %}
+{% macro alloc_select(name, cands, selected='') %}
+<select name="{{ name }}">
+  {% for c in cands %}{% set p = c.person %}
+  <option value="{{ c.email }}" {{ 'selected' if c.email == selected }}>{{ '✓' if c.avail.fits else '⚠' }} {{ p.name }}{% if p.title %} · {{ p.title }}{% endif %} — {{ c.avail.label() }}</option>
+  {% endfor %}
+</select>
+{% endmacro %}

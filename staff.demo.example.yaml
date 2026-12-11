@@ -1,0 +1,140 @@
+staff:
+- name: Alex Example
+  email: alex@northstar.demo.test
+  role: admin
+  title: Chief Executive Officer
+  department: Executive
+  job_description: Sets fictional company goals, approves priorities, and reviews
+    management decisions.
+  functions:
+  - strategy
+  - approval
+  - planning
+  - partnerships
+  - review
+  manager: null
+  aliases: []
+- name: Blair Example
+  email: blair@northstar.demo.test
+  role: manager
+  title: Operations Manager
+  department: Operations
+  job_description: Coordinates fictional operations, delivery planning, suppliers,
+    and team schedules.
+  functions:
+  - operations
+  - projects
+  - schedule
+  - supplier
+  - delivery
+  - logistics
+  manager: alex@northstar.demo.test
+  aliases: []
+- name: Casey Example
+  email: casey@northstar.demo.test
+  role: manager
+  title: Site Supervisor
+  department: Operations
+  job_description: Coordinates sample site inspections, safety checks, stock, and
+    installation work.
+  functions:
+  - site
+  - inspection
+  - safety
+  - installation
+  - materials
+  - site visit
+  manager: blair@northstar.demo.test
+  aliases: []
+- name: Drew Example
+  email: drew@northstar.demo.test
+  role: staff
+  title: Site Coordinator
+  department: Operations
+  job_description: Prepares fictional delivery notes, site records, stock lists, and
+    visit schedules.
+  functions:
+  - inventory
+  - orders
+  - delivery note
+  - photos
+  - checklist
+  manager: casey@northstar.demo.test
+  aliases: []
+- name: Emery Example
+  email: emery@northstar.demo.test
+  role: manager
+  title: Finance Manager
+  department: Finance
+  job_description: Reviews sample budgets, invoices, statements, payments, and monthly
+    accounts.
+  functions:
+  - budget
+  - cash flow
+  - audit
+  - month-end
+  - invoice
+  - payment
+  manager: alex@northstar.demo.test
+  aliases: []
+- name: Frankie Example
+  email: frankie@northstar.demo.test
+  role: staff
+  title: Accountant
+  department: Finance
+  job_description: Processes fictional invoices and receipts, reconciles accounts,
+    and prepares tax records.
+  functions:
+  - invoice
+  - statement
+  - payroll
+  - vat
+  - tax
+  - reconciliation
+  - receipt
+  manager: emery@northstar.demo.test
+  aliases:
+  - accounts@northstar.demo.test
+- name: Gray Example
+  email: gray@northstar.demo.test
+  role: staff
+  title: Sales and Client Liaison
+  department: Sales
+  job_description: Handles sample client enquiries, proposals, quotations, meetings,
+    and follow-up.
+  functions:
+  - enquiry
+  - proposal
+  - quote
+  - client
+  - lead
+  - meeting
+  - pricing
+  - tender
+  - brochure
+  manager: alex@northstar.demo.test
+  aliases:
+  - sales@northstar.demo.test
+  - info@northstar.demo.test
+- name: Harper Example
+  email: harper@northstar.demo.test
+  role: staff
+  title: IT and Systems Administrator
+  department: IT
+  job_description: Supports fictional accounts, devices, networks, software, printers,
+    and backups.
+  functions:
+  - laptop
+  - password
+  - network
+  - email account
+  - software
+  - licence
+  - printer
+  - backup
+  - access
+  - server
+  manager: blair@northstar.demo.test
+  aliases:
+  - support@northstar.demo.test
+  - it@northstar.demo.test

@@ -1,0 +1,84 @@
+# Copy this file to config.yaml and edit it.
+environment: production            # create_app policy; serve always enforces production unless --development
+
+company_domain: avemel.com
+
+# Production source: read only the explicit central CRM catch-all using Graph delta.
+# Legacy graph_mailboxes and graph modes remain available for compatibility.
+mail_source: graph_delta
+
+# Microsoft 365 app registration (see README "Microsoft 365 setup"). Used for reading mail
+# and for "Sign in with Microsoft".
+graph:
+  tenant_id: "00000000-0000-0000-0000-000000000000"
+  client_id: "00000000-0000-0000-0000-000000000000"
+  client_secret_env: GRAPH_CLIENT_SECRET    # environment variable holding the client secret
+  # Explicit exclusive scope: staff and extra mailboxes are not discovered.
+  exclusive_mailboxes: [CRM@avemel.com]
+  folders: [inbox]                          # both directions are copied into CRM Inbox
+  backfill_days: 1                          # how far back to read the first time a mailbox is added
+  domains: [avemel.com]   # only mailboxes in these domains are read
+  extra_mailboxes: []                       # must be empty in exclusive CRM mode
+  sync_out_of_office: false                 # no mailbox-settings reads in CRM mode
+
+imap:
+  host: imap.example.com
+  port: 993
+  username: catchall@avemel.com
+  password_env: CATCHALL_PASSWORD
+  folder: INBOX
+  mark_seen: true
+
+auth:
+  microsoft: true          # requires real tenant/client GUIDs and the client-secret environment variable
+  password_login: false    # explicit opt-in only; misconfigured Microsoft auth never enables passwords
+
+poll_seconds: 120                   # how often to check the mailbox
+
+# How new tasks from email are assigned:
+#   direct  - (default) straight to the staff member the email is for / whose job fits. Managers see
+#             everything on the Team board and can re-allocate at any time.
+#   manager - every task goes to the person's manager first, as "awaiting allocation".
+# In both modes, if the person has no free time before the due date, the task goes to their manager
+# to allocate instead (with a suggested teammate who has room), so work never piles onto someone full.
+routing:
+  mode: direct
+
+ai:
+  enabled: true                     # uses Claude if ANTHROPIC_API_KEY is set; falls back to rules otherwise
+  model: claude-opus-5-5
+  effort: low                       # low | medium | high
+
+scheduling:
+  workday_hours: 7                  # productive hours per staff member per day
+  workdays: [0, 1, 2, 3, 4]         # Mon=0 ... Sun=6
+  holidays: []                      # e.g. ["2026-12-25", "2026-12-26"]
+  # Working days allowed when an email gives no deadline
+  default_turnaround_days:
+    urgent: 1
+    high: 2
+    normal: 5
+    low: 10
+  default_estimated_hours: 2
+
+dashboard:
+  # Behind Caddy on the office server (see README "Sharing with staff"): keep host 127.0.0.1,
+  # set public_url to the https address staff use, and behind_proxy: true.
+  public_url: https://tasks.intranet-avemel.com  # required HTTPS origin in production; match Caddy and OAuth registration
+  behind_proxy: true
+  host: 127.0.0.1
+  port: 5000
+  secret_key_env: TRACKER_SECRET    # required persistent random production value, generated once with token_hex(32)
+  session_lifetime_minutes: 480     # idle timeout, refreshed on activity; permitted range 1..1440
+
+database: data/tracker.db
+backup_directory: data/backups     # absolute path or relative to the project directory
+backup_retention: 30                # verified snapshots retained locally
+
+logging:
+  directory: data/logs              # relative to the project directory or an absolute protected local directory
+  max_bytes: 5242880                # 5 MiB per application.jsonl generation
+  backup_count: 5                   # five older generations plus the active file
+health:
+  token_env: TRACKER_HEALTH_TOKEN   # required production Bearer credential; missing/invalid values fail startup
+  stale_seconds: null               # automatic: max(300, 3 * poll_seconds); explicit value must exceed poll_seconds

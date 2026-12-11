@@ -1,0 +1,23 @@
+{# expects: item = {t, cands}, next_url #}
+{% from "_macros.html" import prio, due, alloc_select, people_select %}
+{% set t = item.t %}{% set best = (item.cands | selectattr('avail.fits') | list | first) %}
+<div class="card" style="margin-bottom:10px">
+  <div><a href="{{ url_for('task', task_id=t.id) }}"><b>{{ t.title }}</b></a> {{ prio(t.priority) }}
+    <span class="muted">· due {{ due(t, today) }} · {{ t.estimated_hours }}h · from {{ t.requester or '–' }}
+    {% if t.staff_email != g.user.email %} · waiting with <b>{{ t.staff_name }}</b>{% endif %}</span></div>
+  {% if t.allocation_note %}<p class="muted" style="margin:6px 0 0;font-size:13px">{{ t.allocation_note }}</p>{% endif %}
+  {% if item.cands %}
+  <form class="row" method="post" action="{{ url_for('delegate_task', task_id=t.id) }}" style="margin-top:8px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="next" value="{{ next_url }}">
+    <label>Allocate to{% if best %} (recommended: {{ best.person.name }}){% else %} <span class="bad">(nobody has room before the due date)</span>{% endif %}
+      {{ alloc_select('staff_email', item.cands, best.email if best else t.suggested_email) }}</label>
+    <label>Also include (optional){{ people_select('members', item.cands | map(attribute='person') | list, multiple=true) }}</label>
+    <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="stay" value="1" checked> keep the manager on the task team</label>
+    <button type="submit">Allocate</button>
+  </form>
+  <form class="inline" method="post" action="{{ url_for('task_members', task_id=t.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="next" value="{{ next_url }}"><input type="hidden" name="keep" value="1">
+    <button type="submit" style="background:transparent;color:var(--brand);border:0;padding:4px 0">or keep it with {{ t.staff_name.split()[0] }}</button>
+  </form>
+  {% endif %}
+</div>

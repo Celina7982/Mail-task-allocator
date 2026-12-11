@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Mail log{% endblock %}
+{% block content %}
+<h1>Mail log</h1>
+<p class="muted">Last 300 emails read from the catch-all mailbox.</p>
+<div class="scroll"><table class="tbl">
+  <thead><tr><th>Received</th><th>From</th><th>To</th><th>Subject</th><th>Recovery</th><th>Engine</th><th class="num">Tasks</th><th>Summary / error</th></tr></thead>
+  <tbody>{% for e in rows %}
+  <tr><td class="muted">{{ e.received_at|short }}</td><td>{{ e.sender }}</td><td class="muted">{{ e.recipients }}</td>
+  <td>{{ e.subject }}</td><td>{{ (e.recovery_state or 'LEGACY')|replace('_', ' ')|title }}</td>
+  <td>{{ e.engine or '—' }}</td><td class="num">{{ e.n_tasks }}</td>
+  <td>{% if e.error %}<span class="bad">{{ e.error }}</span>{% else %}<span class="muted">{{ e.summary }}</span>{% endif %}</td></tr>
+  {% endfor %}</tbody></table></div>
+{% endblock %}

@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Workload clash{% endblock %}
+{% block content %}
+<h1>Workload clash</h1>
+<div class="card">
+  <p style="margin-top:0"><b>{{ target.name }}</b> doesn't have time for <b>{{ t.title }}</b> before it's due on <b>{{ t.due_date|nice_date }}</b>.</p>
+  <p>{{ target.name.split()[0] }} has <b>{{ a.free }}h</b> free before then ({{ a.capacity|round(1) }}h of working time, {{ a.committed|round(1) }}h already committed). This task needs <b>{{ t.estimated_hours }}h</b>.</p>
+
+  {% macro hidden() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% for k, vals in fields.items() if k != 'csrf_token' %}{% for v in vals %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endfor %}{% endmacro %}
+
+  {% if cands %}
+  <h2>Team members who have room</h2>
+  {% for c in cands %}
+  <form class="inline" method="post" action="{{ action }}">{{ hidden() }}
+    <input type="hidden" name="staff_email" value="{{ c.email }}">
+    <button type="submit" style="margin:0 6px 6px 0">Give it to {{ c.person.name }} — {{ c.avail.free }}h free</button>
+  </form>
+  {% endfor %}
+  {% else %}<p class="warn">Nobody you can allocate to has {{ t.estimated_hours }}h free before the due date.</p>{% endif %}
+
+  <h2>Or keep {{ target.name.split()[0] }}</h2>
+  {% if a.next_fit %}
+  <form class="inline" method="post" action="{{ action }}">{{ hidden() }}
+    <input type="hidden" name="staff_email" value="{{ target.email }}"><input type="hidden" name="new_due" value="{{ a.next_fit }}">
+    <button type="submit" style="margin:0 6px 6px 0">Allocate to {{ target.name.split()[0] }} and move the due date to {{ a.next_fit|nice_date }}</button>
+  </form>
+  {% endif %}
+  <form class="inline" method="post" action="{{ action }}">{{ hidden() }}
+    <input type="hidden" name="staff_email" value="{{ target.email }}"><input type="hidden" name="override" value="1">
+    <button type="submit" style="background:transparent;color:var(--red);border:1px solid var(--red)">Allocate anyway (overloads {{ target.name.split()[0] }})</button>
+  </form>
+  <p><a href="{{ request.referrer or url_for('home') }}">Cancel</a></p>
+</div>
+{% endblock %}
