@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from mailtracker import db
-from mailtracker.classifier import Directory, RuleClassifier
+from mailtracker.classifier import Classification, Directory, RuleClassifier, TaskDraft
 from mailtracker.config import load_config, load_staff
 from mailtracker.email_recovery import EmailRecoveryError, reconstruct_email
 from mailtracker.mailparse import ParsedEmail
-from mailtracker.pipeline import Pipeline
+from mailtracker.pipeline import Pipeline, ProcessingDeferredError
 
 ROOT = Path(__file__).resolve().parents[1]
 STAMP = datetime(2026, 11, 30, 12, 0, 0)
@@ -302,5 +302,92 @@ def test_integrity_and_foreign_key_checks(storage):
     storage.pipeline.store_email(make_mail('<integrity@example.test>'))
     assert storage.conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     assert storage.conn.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
+class MixedReviewClassifier:
+    def __init__(self):
+        self.calls = 0
+
+    def classify(self, mail):
+        self.calls += 1
+        return Classification(True, "Two actionable requests", [TaskDraft(
+            "Reconcile VAT return", "sipho@avemel.com", "Prepare VAT tax records", "high")],
+            unresolved=[TaskDraft("Confirm supplier terms", None, "Confirm renewal terms", "normal",
+                                  unresolved_reason="No unique responsibility match.")])
+
+
+def test_mixed_result_persists_valid_task_and_stable_review_only_once(storage):
+    classifier = MixedReviewClassifier()
+    storage.pipeline.classifier = classifier
+    mail = make_mail('<mixed-review@example.test>', subject="VAT and supplier work",
+                     body="Please reconcile VAT and confirm supplier terms.", to=["sipho@avemel.com"])
+    task_ids = storage.pipeline.ingest(mail)
+    assert len(task_ids) == 1
+    email = storage.conn.execute("SELECT * FROM emails WHERE message_id=?", (mail.message_id,)).fetchone()
+    assert email["actionable"] == 1 and email["recovery_state"] == "REVIEW_REQUIRED" and email["processed_at"] is None
+    review = storage.conn.execute("SELECT * FROM admin_task_reviews WHERE email_id=?", (email["id"],)).fetchone()
+    assert review["title"] == "Confirm supplier terms" and review["priority"] == "normal"
+    assert review["unresolved_reason"] == "No unique responsibility match."
+    assert len(review["item_key"]) == 64
+    before = storage.conn.execute("SELECT count(*) FROM tasks WHERE email_id=?", (email["id"],)).fetchone()[0]
+    with pytest.raises(ProcessingDeferredError, match="MANUAL_REVIEW_REQUIRED"):
+        storage.pipeline.ingest(mail)
+    assert storage.pipeline.process_due_stored_emails() == 0
+    assert classifier.calls == 1
+    assert storage.conn.execute("SELECT count(*) FROM tasks WHERE email_id=?", (email["id"],)).fetchone()[0] == before
+    assert count(storage.conn, "admin_task_reviews") == 1
+
+
+def test_identical_unresolved_occurrences_get_distinct_stable_identities(storage):
+    class RepeatedUnresolved:
+        def classify(self, mail):
+            item = TaskDraft("Confirm supplier terms", None, "Confirm renewal terms", "normal",
+                             unresolved_reason="No unique responsibility match.")
+            return Classification(True, "Two independent requests", [], unresolved=[item, item])
+    storage.pipeline.classifier = RepeatedUnresolved()
+    mail = make_mail('<repeated-review@example.test>')
+    assert storage.pipeline.ingest(mail) == []
+    rows = storage.conn.execute("SELECT item_key,title FROM admin_task_reviews ORDER BY id").fetchall()
+    assert len(rows) == 2 and rows[0][0] != rows[1][0]
+    keys = [row[0] for row in rows]
+    with pytest.raises(ProcessingDeferredError, match="MANUAL_REVIEW_REQUIRED"):
+        storage.pipeline.ingest(mail)
+    assert [row[0] for row in storage.conn.execute(
+        "SELECT item_key FROM admin_task_reviews ORDER BY id").fetchall()] == keys
+
+
+def test_review_insert_failure_rolls_back_assigned_task(storage):
+    storage.pipeline.classifier = MixedReviewClassifier()
+    with storage.conn:
+        storage.conn.execute("""CREATE TRIGGER fail_review_insert BEFORE INSERT ON admin_task_reviews
+            BEGIN SELECT RAISE(ABORT,'injected review failure'); END""")
+    before = count(storage.conn, "tasks")
+    with pytest.raises(Exception):
+        storage.pipeline.ingest(make_mail('<review-rollback@example.test>', subject="VAT work",
+                                           body="Please reconcile VAT.", to=["sipho@avemel.com"]))
+    assert count(storage.conn, "tasks") == before
+    assert count(storage.conn, "admin_task_reviews") == 0
+    assert storage.conn.execute("SELECT recovery_state FROM emails WHERE message_id=?",
+                                ('<review-rollback@example.test>',)).fetchone()[0] == "RETRY_WAIT"
+    assert count(storage.conn, "task_events") == 0
+    assert count(storage.conn, "email_processing_reservations") == 0
     assert storage.observer.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     assert storage.observer.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
+def test_invalid_task_data_rolls_back_without_review_conversion(storage):
+    class InvalidTaskClassifier:
+        def classify(self, mail):
+            return Classification(True, "Invalid estimate", [TaskDraft(
+                "Keep this invalid task", "sipho@avemel.com", "Invalid estimate", "normal",
+                estimated_hours=float("nan"))])
+    storage.pipeline.classifier = InvalidTaskClassifier()
+    with pytest.raises(Exception):
+        storage.pipeline.ingest(make_mail('<invalid-task@example.test>', to=["sipho@avemel.com"]))
+    row = storage.conn.execute("SELECT recovery_state FROM emails WHERE message_id=?",
+                               ('<invalid-task@example.test>',)).fetchone()
+    assert row[0] == "RETRY_WAIT"
+    assert count(storage.conn, "tasks") == 0
+    assert count(storage.conn, "task_events") == 0
+    assert count(storage.conn, "admin_task_reviews") == 0
+    assert count(storage.conn, "email_processing_reservations") == 0

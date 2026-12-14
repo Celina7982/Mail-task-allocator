@@ -214,6 +214,57 @@ def _migrate_legacy_staging(staging: Path, expected_identity: SchemaIdentity) ->
             raise RestorePreparationError("Staged migration failed foreign-key validation")
 
 
+def migrate_v3_staging(staging: Path, approval_record) -> None:
+    """Migrate an explicitly approved marked-v3 standalone staging database."""
+    from .migration_authorization import validate_approval_record
+
+    _require_no_sidecars(staging, "v3 staging database")
+    try:
+        validate_approval_record(approval_record, staging)
+    except ValueError:
+        raise RestorePreparationError("Staged v3 migration authorization was rejected") from None
+    before = _existing_row_fingerprints(staging)
+    original_columns = {table: value[0] for table, value in before.items()}
+    connection = None
+    try:
+        connection = sqlite3.connect(str(staging), timeout=30)
+        connection.execute("PRAGMA foreign_keys=ON")
+        if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
+            raise RestorePreparationError("v3 staging database must use standalone DELETE journaling")
+        connection.execute("BEGIN IMMEDIATE")
+        # Bind the approval again after acquiring the staging writer lock. This
+        # closes the validate/open gap for concurrent SQLite writers.
+        validate_approval_record(approval_record, staging)
+        expected = inspect_schema_identity(connection)
+        if (expected.profile != "current-v3" or expected.kind is not SchemaIdentityKind.MARKED_HISTORICAL
+                or expected.application_id != approval_record.expected_application_id
+                or expected.user_version != approval_record.expected_schema_version
+                or expected.fingerprint != approval_record.schema_fingerprint
+                or approval_record.selected_profile != "current-v3"
+                or approval_record.operation != "CURRENT_SCHEMA_MIGRATION"):
+            raise RestorePreparationError("Staged source identity changed before migration")
+        schema_migration._migrate_v3_in_transaction(connection, expected)
+        after = _row_fingerprints_from_connection(connection, original_columns)
+        if not _same_preserved_rows(before, after):
+            raise RestorePreparationError("v3 migration changed existing records")
+        connection.commit()
+    except BaseException:
+        if connection is not None and connection.in_transaction:
+            connection.rollback()
+        raise
+    finally:
+        if connection is not None:
+            connection.close()
+    _require_no_sidecars(staging, "Migrated v3 staging database")
+    with closing(sqlite3.connect(staging.resolve().as_uri() + "?mode=ro", uri=True)) as check:
+        if inspect_schema_identity(check).kind is not SchemaIdentityKind.MARKED_CURRENT:
+            raise RestorePreparationError("Staged migration did not produce the current schema")
+        if [row[0] for row in check.execute("PRAGMA integrity_check")] != ["ok"]:
+            raise RestorePreparationError("Staged migration failed integrity validation")
+        if check.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise RestorePreparationError("Staged migration failed foreign-key validation")
+
+
 def _remove_sidecars(path: Path) -> None:
     for sidecar in _sidecar_paths(path):
         try:

@@ -256,6 +256,56 @@ CREATE TABLE IF NOT EXISTS task_events (
     action TEXT NOT NULL,
     detail TEXT
 );
+CREATE TABLE IF NOT EXISTS admin_task_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_id INTEGER NOT NULL REFERENCES emails(id) ON DELETE RESTRICT,
+    item_key TEXT NOT NULL CHECK(length(item_key)=64),
+    title TEXT NOT NULL CHECK(length(trim(title))>0),
+    description TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL CHECK(priority IN ('urgent','high','normal','low')),
+    due_date TEXT,
+    due_reason TEXT NOT NULL DEFAULT '',
+    unresolved_reason TEXT NOT NULL CHECK(length(trim(unresolved_reason))>0),
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','ASSIGNED','DISMISSED')),
+    decision_reason TEXT,
+    decided_by TEXT REFERENCES staff(email) ON DELETE RESTRICT,
+    decided_at TEXT,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL,
+    UNIQUE(email_id,item_key),
+    CHECK((status='PENDING' AND decision_reason IS NULL AND decided_by IS NULL AND decided_at IS NULL AND task_id IS NULL)
+       OR (status='ASSIGNED' AND decision_reason IS NOT NULL AND decided_by IS NOT NULL AND decided_at IS NOT NULL AND task_id IS NOT NULL)
+       OR (status='DISMISSED' AND decision_reason IS NOT NULL AND decided_by IS NOT NULL AND decided_at IS NOT NULL AND task_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_admin_task_reviews_status ON admin_task_reviews(status,created_at,id);
+CREATE TABLE IF NOT EXISTS admin_task_review_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id INTEGER NOT NULL REFERENCES admin_task_reviews(id) ON DELETE RESTRICT,
+    action TEXT NOT NULL CHECK(action IN ('ASSIGNED','DISMISSED')),
+    actor_email TEXT NOT NULL REFERENCES staff(email) ON DELETE RESTRICT,
+    occurred_at TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 1000),
+    task_id INTEGER REFERENCES tasks(id) ON DELETE RESTRICT,
+    selected_assignee TEXT REFERENCES staff(email) ON DELETE RESTRICT,
+    CHECK((action='ASSIGNED' AND selected_assignee IS NOT NULL)
+       OR (action='DISMISSED' AND selected_assignee IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_task_review_events_once ON admin_task_review_events(review_id);
+CREATE TRIGGER IF NOT EXISTS trg_admin_task_review_events_no_update
+BEFORE UPDATE ON admin_task_review_events BEGIN
+    SELECT RAISE(ABORT, 'administrator review audit is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_admin_task_review_events_no_delete
+BEFORE DELETE ON admin_task_review_events BEGIN
+    SELECT RAISE(ABORT, 'administrator review audit is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_admin_task_review_events_assignee_required
+BEFORE INSERT ON admin_task_review_events
+WHEN (NEW.action='ASSIGNED' AND NEW.selected_assignee IS NULL)
+  OR (NEW.action='DISMISSED' AND NEW.selected_assignee IS NOT NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'invalid administrator review decision assignee');
+END;
 """
 
 _GRAPH_DELTA_CURSOR_MIGRATION = (
@@ -350,6 +400,7 @@ _LATER_COLUMNS = {
     "tasks": [("needs_delegation", "INTEGER NOT NULL DEFAULT 0"), ("suggested_email", "TEXT"),
               ("delegated_by", "TEXT"), ("delegated_at", "TEXT"), ("allocation_note", "TEXT")],
 }
+
 
 
 def _require_active_transaction(connection: sqlite3.Connection) -> None:
@@ -555,6 +606,18 @@ def _initialize_fresh_schema_in_transaction(
         raise SchemaIdentityError("Fresh initialization requires a genuinely empty database")
     _execute_complete_statements(connection, SCHEMA)
     _apply_graph_delta_schema_in_transaction(connection)
+    return _set_current_markers_in_transaction(connection)
+
+
+def _migrate_v3_in_transaction(connection: sqlite3.Connection, expected_identity: SchemaIdentity) -> SchemaIdentity:
+    """Apply only the additive review migration to the exact marked v3 schema."""
+    _require_active_transaction(connection)
+    if inspect_schema_identity(connection) != expected_identity or expected_identity.profile != "current-v3":
+        raise SchemaIdentityError("v3 migration requires the exact inspected v3 schema")
+    # The exact v3 fingerprint guarantees every prior object is canonical.
+    # The exact v3 profile predates administrator review tables, so SCHEMA
+    # creates the complete v4 tables including immutable assignee evidence.
+    _execute_complete_statements(connection, SCHEMA)
     return _set_current_markers_in_transaction(connection)
 
 

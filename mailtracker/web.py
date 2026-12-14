@@ -27,9 +27,11 @@ from werkzeug.local import LocalProxy
 
 from . import db, org
 from .capacity import availability, away_on, leave_periods, rank_candidates, recommend
-from .config import load_staff, validate_web_config
+from .config import Staff, load_staff, validate_web_config
+from .classifier import Directory, TaskDraft, eligible_for_automatic_assignment
 from .observability import WorkerHealth, monitoring_digest
-from .pipeline import add_member, delegate, refresh_risk, remove_member
+from .pipeline import Pipeline, add_member, delegate, refresh_risk, remove_member
+from .email_recovery import reconstruct_email
 from .scheduling import Calendar
 
 STATUSES = ["open", "in_progress", "blocked", "done"]
@@ -250,7 +252,11 @@ def create_app(cfg: dict, conn, staff_file: str | Path | None = None, on_staff_c
         if a.fits:
             return None
         cands = [c for c in candidates(t) if c["avail"].fits and c["email"] != target]
-        fields = {k: f.getlist(k) for k in f.keys() if k not in ("override", "new_due", "staff_email")}
+        fields = {k: f.getlist(k) for k in f.keys() if k not in ("override", "new_due")}
+        # The initial post contains one target. On confirmation the template's
+        # selected target supersedes that preserved value without duplication.
+        if len(fields.get("staff_email", [])) > 1:
+            fields["staff_email"] = fields["staff_email"][-1:]
         fields.update(extra or {})
         return render_template("confirm_allocation.html", t=t, target=staff_row(target), a=a, cands=cands[:5],
                                action=action, fields=fields)
@@ -877,6 +883,117 @@ def create_app(cfg: dict, conn, staff_file: str | Path | None = None, on_staff_c
         rows = conn.execute("SELECT e.*, (SELECT COUNT(*) FROM tasks WHERE email_id=e.id) AS n_tasks "
                             "FROM emails e ORDER BY id DESC LIMIT 300").fetchall()
         return render_template("emails.html", rows=rows)
+
+    @app.get("/admin/reviews")
+    @login_required
+    def admin_reviews():
+        if g.user["role"] != "admin":
+            abort(403)
+        pending = conn.execute("""SELECT r.*,e.sender,e.sender_name,e.recipients,e.subject,e.body,e.received_at
+            FROM admin_task_reviews r JOIN emails e ON e.id=r.email_id
+            WHERE r.status='PENDING' ORDER BY r.created_at,r.id""").fetchall()
+        history = conn.execute("""SELECT r.*,e.subject,e.sender,s.name AS actor_name,
+            ev.selected_assignee AS decided_assignee,t.staff_email
+            FROM admin_task_reviews r JOIN emails e ON e.id=r.email_id
+            JOIN staff s ON s.email=r.decided_by LEFT JOIN tasks t ON t.id=r.task_id
+            LEFT JOIN admin_task_review_events ev ON ev.review_id=r.id
+            WHERE r.status!='PENDING' ORDER BY r.decided_at DESC,r.id DESC LIMIT 200""").fetchall()
+        people = active_staff()
+        return render_template("admin_reviews.html", pending=pending, history=history, people=people)
+
+    def review_decision(review_id, assign):
+        if g.user["role"] != "admin":
+            abort(403)
+        reason = request.form.get("reason", "").strip()
+        if not reason or len(reason) > 1000:
+            abort(400)
+        chosen = request.form.get("staff_email", "").strip().lower() if assign else None
+        if assign and request.form.get("cancel") == "1":
+            return redirect(url_for("admin_reviews"))
+        if assign and not chosen:
+            abort(400)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            item = conn.execute("SELECT * FROM admin_task_reviews WHERE id=?", (review_id,)).fetchone()
+            if item is None:
+                abort(404)
+            action = "ASSIGNED" if assign else "DISMISSED"
+            if item["status"] != "PENDING":
+                audit = conn.execute("SELECT action,reason,actor_email,task_id,selected_assignee FROM admin_task_review_events WHERE review_id=?",
+                                      (review_id,)).fetchone()
+                if (item["status"] == ("ASSIGNED" if assign else "DISMISSED")
+                        and item["decision_reason"] == reason and item["decided_by"] == g.user["email"]
+                        and audit is not None and audit["action"] == action and audit["reason"] == reason
+                        and audit["actor_email"] == g.user["email"] and audit["task_id"] == item["task_id"]
+                        and audit["selected_assignee"] == (chosen if assign else None)):
+                    conn.commit()
+                    return redirect(url_for("admin_reviews"))
+                abort(409)
+            task_id = None
+            if assign:
+                rows = conn.execute("SELECT * FROM staff ORDER BY email").fetchall()
+                directory = Directory([Staff(name=r["name"], email=r["email"], role=r["role"],
+                    title=r["title"] or "", department=r["department"] or "", job_description=r["job_description"] or "",
+                    functions=[x for x in (r["functions"] or "").split(",") if x],
+                    aliases=[x for x in (r["aliases"] or "").split(",") if x], manager=r["manager"] or "",
+                    active=bool(r["active"])) for r in rows])
+                person = directory.by_email.get(chosen)
+                active = conn.execute("SELECT active FROM staff WHERE email=?", (chosen,)).fetchone()
+                if active is None or not active["active"] or not eligible_for_automatic_assignment(person):
+                    abort(400)
+                mail_row = conn.execute("SELECT * FROM emails WHERE id=?", (item["email_id"],)).fetchone()
+                mail = reconstruct_email(mail_row)
+                draft = TaskDraft(item["title"], chosen, item["description"], item["priority"],
+                    date.fromisoformat(item["due_date"]) if item["due_date"] else None,
+                    item["due_reason"], None, "")
+                confirmed_due = request.form.get("new_due")
+                if confirmed_due:
+                    try:
+                        draft.due_date = date.fromisoformat(confirmed_due)
+                    except ValueError:
+                        abort(400)
+                    draft.due_reason = "moved so the assignee has time"
+                guard_task = {"id": None, "title": item["title"], "description": item["description"],
+                              "estimated_hours": float(cfg["scheduling"].get("default_estimated_hours", 2)),
+                              "due_date": (draft.due_date or cal.add_workdays(date.today(), 5)).isoformat(),
+                              "suggested_email": chosen}
+                page = allocation_guard(guard_task, chosen, url_for("review_assign", review_id=review_id))
+                if page:
+                    conn.rollback()
+                    return page
+                worker = Pipeline(conn, cfg, directory, None)
+                task_id = worker._create_task(draft, mail, item["email_id"], administrator_review=True)
+            now = db.now()
+            updated = conn.execute("""UPDATE admin_task_reviews SET status=?,decision_reason=?,decided_by=?,
+                decided_at=?,task_id=? WHERE id=? AND status='PENDING'""",
+                ("ASSIGNED" if assign else "DISMISSED", reason, g.user["email"], now, task_id, review_id))
+            if updated.rowcount != 1:
+                abort(409)
+            conn.execute("""INSERT INTO admin_task_review_events
+                (review_id,action,actor_email,occurred_at,reason,task_id,selected_assignee)
+                VALUES(?,?,?,?,?,?,?)""", (review_id, action, g.user["email"], now, reason, task_id,
+                                             chosen if assign else None))
+            remaining = conn.execute("SELECT 1 FROM admin_task_reviews WHERE email_id=? AND status='PENDING' LIMIT 1",
+                                      (item["email_id"],)).fetchone()
+            if not remaining:
+                conn.execute("UPDATE emails SET recovery_state='COMPLETED',processed_at=? WHERE id=? AND recovery_state='REVIEW_REQUIRED'",
+                             (now, item["email_id"]))
+            conn.commit()
+            return redirect(url_for("admin_reviews"))
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+
+    @app.post("/admin/reviews/<int:review_id>/assign")
+    @login_required
+    def review_assign(review_id):
+        return review_decision(review_id, True)
+
+    @app.post("/admin/reviews/<int:review_id>/dismiss")
+    @login_required
+    def review_dismiss(review_id):
+        return review_decision(review_id, False)
 
     @app.route("/export.csv")
     @login_required

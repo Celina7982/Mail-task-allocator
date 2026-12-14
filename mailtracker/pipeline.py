@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import hashlib
+import json
 import math
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -40,6 +41,10 @@ MAX_QUARANTINE_ITEM_BYTES = 5 * 1024 * 1024
 MAX_QUARANTINE_TOTAL_BYTES = 250 * 1024 * 1024
 QUARANTINE_RAW_RETENTION_DAYS = 7
 GRAPH_CLASSIFICATION_BATCH = 50
+
+
+class AssignmentValidationError(ValueError):
+    """Task ownership could not be confirmed under current allocation rules."""
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +90,7 @@ class Pipeline:
         """
         person = self.dir.by_email.get(assignee)
         if not eligible_for_automatic_assignment(person):
-            raise ValueError("Ineligible automatic task assignee")
+            raise AssignmentValidationError("Ineligible automatic task assignee")
 
         self._require_active_staff(assignee)
 
@@ -110,7 +115,7 @@ class Pipeline:
             or manager_person.role not in ("manager", "admin")
             or not eligible_for_automatic_assignment(manager_person)
         ):
-            raise ValueError("No eligible manager for task allocation")
+            raise AssignmentValidationError("No eligible manager for task allocation")
 
         self._require_active_staff(manager)
 
@@ -175,7 +180,7 @@ class Pipeline:
         ).fetchone()
 
         if row is None or row["active"] != 1:
-            raise ValueError("Automatic assignment requires active staff")
+            raise AssignmentValidationError("Automatic assignment requires active staff")
 
     def chain_of(self, email: str) -> list[str]:
         """Managers above `email`, nearest first."""
@@ -693,14 +698,59 @@ class Pipeline:
                     )
                 if result.completes_thread_tasks:
                     self._complete_thread(mail)
+                unresolved_drafts = list(result.unresolved) if result.actionable else []
                 for draft in result.tasks if result.actionable else []:
-                    created.append(self._create_task(draft, mail, email_id))
+                    try:
+                        created.append(self._create_task(draft, mail, email_id))
+                    except AssignmentValidationError:
+                        # A changed/inactive directory or failed assignment safeguard
+                        # converts only this item to review; other valid tasks survive.
+                        draft.assignee = None
+                        draft.unresolved_reason = (
+                            "Assignment could not be validated under current staff and scheduling rules."
+                        )
+                        unresolved_drafts.append(draft)
+                pending_reviews = []
+                occurrences = {}
+                for draft in unresolved_drafts:
+                    canonical = json.dumps([draft.title.strip(), draft.description or "", draft.priority,
+                                            draft.due_date.isoformat() if draft.due_date else "",
+                                            draft.due_reason or "", draft.unresolved_reason],
+                                           ensure_ascii=False, separators=(",", ":"))
+                    base = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+                    occurrence = occurrences.get(base, 0)
+                    occurrences[base] = occurrence + 1
+                    key = hashlib.sha256(f"{base}:{occurrence}".encode("ascii")).hexdigest()
+                    cursor = self.conn.execute(
+                        """INSERT INTO admin_task_reviews
+                           (email_id,item_key,title,description,priority,due_date,due_reason,unresolved_reason,created_at)
+                           VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(email_id,item_key) DO NOTHING""",
+                        (email_id,key,draft.title.strip(),draft.description or "",draft.priority,
+                         draft.due_date.isoformat() if draft.due_date else None,draft.due_reason or "",
+                         draft.unresolved_reason or "Assignment requires administrator review.",db.now()))
+                    if cursor.rowcount == 0:
+                        existing = self.conn.execute(
+                            """SELECT title,description,priority,due_date,due_reason,unresolved_reason
+                               FROM admin_task_reviews WHERE email_id=? AND item_key=?""",
+                            (email_id, key),
+                        ).fetchone()
+                        expected = (draft.title.strip(), draft.description or "", draft.priority,
+                                    draft.due_date.isoformat() if draft.due_date else None,
+                                    draft.due_reason or "",
+                                    draft.unresolved_reason or "Assignment requires administrator review.")
+                        if existing is None or tuple(existing) != expected:
+                            raise RuntimeError("Conflicting administrator review identity")
+                pending_reviews = self.conn.execute(
+                    "SELECT 1 FROM admin_task_reviews WHERE email_id=? AND status='PENDING' LIMIT 1",
+                    (email_id,)).fetchone()
                 self.conn.execute(
                     "UPDATE emails SET processed_at=?, engine=?, actionable=?, "
-                    "summary=?, error=NULL, recovery_state='COMPLETED', "
+                    "summary=?, error=NULL, recovery_state=?, "
                     "error_code=NULL, next_retry_at=NULL, last_attempt_at=? WHERE id=?",
-                    (db.now(), result.engine, int(bool(created)),
-                     result.summary, attempt_started, email_id))
+                    (None if pending_reviews else db.now(), result.engine,
+                     int(bool(created) or bool(unresolved_drafts)),
+                     result.summary, "REVIEW_REQUIRED" if pending_reviews else "COMPLETED",
+                     attempt_started, email_id))
 
                 if not owns_reservation(
                     self.conn, email_id, token, now=utc_now()
@@ -851,7 +901,20 @@ class Pipeline:
             (staff_email,)).fetchone()
         return float(row[0])
 
-    def _create_task(self, draft, mail: ParsedEmail, email_id: int) -> int:
+    def _create_task(self, draft, mail: ParsedEmail, email_id: int, *, administrator_review: bool = False) -> int:
+        # Savepoints make this helper atomic even when its caller handles a
+        # recoverable assignment failure and continues with review persistence.
+        self.conn.execute("SAVEPOINT create_task")
+        try:
+            task_id = self._create_task_inner(draft, mail, email_id, administrator_review=administrator_review)
+        except BaseException:
+            self.conn.execute("ROLLBACK TO create_task")
+            self.conn.execute("RELEASE create_task")
+            raise
+        self.conn.execute("RELEASE create_task")
+        return task_id
+
+    def _create_task_inner(self, draft, mail: ParsedEmail, email_id: int, *, administrator_review: bool = False) -> int:
         if not isinstance(draft.title, str) or not draft.title.strip() or draft.priority not in PRIORITIES:
             raise ValueError("Invalid task title or priority")
         if draft.due_date is not None and not isinstance(draft.due_date, date):
@@ -877,8 +940,8 @@ class Pipeline:
             if active is not None and active["active"] == 1:
                 eligible_staff.append(person)
         suitable = self.dir.best_match(task_context, eligible_staff, mail.to + mail.delivered_to)
-        if suitable is None or suitable.email != draft.assignee:
-            raise ValueError("Task assignee is inactive, undocumented, irrelevant, or ambiguous")
+        if not administrator_review and (suitable is None or suitable.email != draft.assignee):
+            raise AssignmentValidationError("Task assignee is inactive, undocumented, irrelevant, or ambiguous")
 
         due, reason = draft.due_date, draft.due_reason
         if due is None:
@@ -894,8 +957,13 @@ class Pipeline:
         # Route against the normal turnaround so work goes to someone with room rather than
         # quietly pushing the deadline out; only push it when nobody can take it in time.
         alloc = plan(0)
-        owner, suggested, note = self.route(draft.assignee, mail.sender, hours=hours, due=alloc.due_date,
-                                            text=f"{draft.title}\n{draft.description}", today=today)
+        if administrator_review:
+            # An administrator's confirmed choice is the allocation decision;
+            # workload checks and override happen at the review endpoint.
+            owner, suggested, note = draft.assignee, None, ""
+        else:
+            owner, suggested, note = self.route(draft.assignee, mail.sender, hours=hours, due=alloc.due_date,
+                                                text=f"{draft.title}\n{draft.description}", today=today)
         self._require_active_staff(owner)
 
         worker = suggested or owner
@@ -903,7 +971,7 @@ class Pipeline:
         if not eligible_for_automatic_assignment(
             self.dir.by_email.get(worker)
         ):
-            raise ValueError("Final task worker is ineligible")
+            raise AssignmentValidationError("Final task worker is ineligible")
 
         self._require_active_staff(worker)
         if not availability(self.conn, worker, hours, alloc.due_date, self.cal, today).fits:

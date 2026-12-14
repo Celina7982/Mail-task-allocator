@@ -25,13 +25,14 @@ PRIORITIES = ["urgent", "high", "normal", "low"]
 @dataclass
 class TaskDraft:
     title: str
-    assignee: str
+    assignee: str | None
     description: str = ""
     priority: str = "normal"
     due_date: date | None = None
     due_reason: str = ""
     estimated_hours: float | None = None
     category: str = ""
+    unresolved_reason: str = ""
 
 
 @dataclass
@@ -41,6 +42,7 @@ class Classification:
     tasks: list[TaskDraft] = field(default_factory=list)
     completes_thread_tasks: bool = False
     engine: str = "rules"
+    unresolved: list[TaskDraft] = field(default_factory=list)
 
 
 class Directory:
@@ -196,19 +198,20 @@ class RuleClassifier:
             return Classification(False, summary, completes_thread_tasks=completes, engine=self.name)
 
         assignee = self._pick_assignee(text, mail, candidates)
-        if assignee is None:
-            return Classification(False, summary, engine=self.name)
 
         priority = "urgent" if _URGENT.search(signal_text) else "high" if _HIGH.search(signal_text) else \
             "low" if _LOW.search(signal_text) else "normal"
         title = re.sub(r"(?i)^((re|fw|fwd|aw)\s*:\s*)+", "", mail.subject).strip() or summary
         task = TaskDraft(
             title=title[:140],
-            assignee=assignee.email,
+            assignee=assignee.email if assignee else None,
             description=mail.body[:1500],
             priority=priority,
-            category=(assignee.title or ""),
+            category=(assignee.title or "") if assignee else "",
         )
+        if assignee is None:
+            task.unresolved_reason = "No active staff member has a sufficiently supported responsibility match."
+            return Classification(True, summary, [], completes, engine=self.name, unresolved=[task])
         return Classification(True, summary, [task], completes, engine=self.name)
 
     def _pick_assignee(self, text: str, mail: ParsedEmail, candidates: list[Staff]) -> Staff | None:
@@ -254,7 +257,7 @@ Apply the following rules to every email.
 - Never invent employee responsibilities, qualifications or authority.
 - Assign work to a manager only when their documented responsibilities support the relevant approval, decision, coordination or management activity.
 - Never assign unrelated work to an administrator merely because no suitable employee can be identified.
-- If no suitable employee can be identified confidently, do not create that task. Mark the summary as requiring administrator review and explain the unresolved assignment so the actionable request is visible in the admin mail log.
+- If no suitable employee can be identified confidently, return the actionable item in unresolved with its title, description, priority, deadline and a concise evidence-based reason. Mark the summary as requiring administrator review. Do not omit it or invent an assignee.
 - If several employees are equally suitable and ownership cannot be determined, do not guess.
 - Keep the requested work type explicit in the task title or description, using terms supported by the email and the employee's documented functions. Do not add unsupported duties.
 - Never assign a task to the sender merely because they sent the email. A sender may receive a task when they explicitly commit to work that matches their responsibilities.
@@ -312,8 +315,8 @@ Apply the following rules to every email.
 8. OUTPUT REQUIREMENTS
 
 - Follow the supplied structured JSON response schema.
-- Return actionable as true only when at least one valid task has been identified.
-- When no valid task exists, return actionable as false and an empty tasks array.
+- Return actionable as true when tasks or unresolved items contain actionable work.
+- Return unresolved as an empty array only when no actionable item lacks an eligible owner.
 - Provide a concise factual summary of the email and classification outcome.
 - Explain unresolved ownership briefly in the summary without inventing an assignment.
 - Do not fabricate missing information.
@@ -374,8 +377,18 @@ def _schema(staff_emails: list[str]) -> dict:
                     "additionalProperties": False,
                 },
             },
+            "unresolved": {
+                "type": "array",
+                "items": {"type": "object", "properties": {
+                    "title": {"type": "string"}, "description": {"type": "string"},
+                    "priority": {"type": "string", "enum": PRIORITIES},
+                    "due_date": {"anyOf": [{"type": "string", "enum": [""]}, {"type": "string", "format": "date"}]},
+                    "due_reason": {"type": "string"}, "reason": {"type": "string"},
+                }, "required": ["title", "description", "priority", "due_date", "due_reason", "reason"],
+                    "additionalProperties": False},
+            },
         },
-        "required": ["actionable", "summary", "completes_thread_tasks", "tasks"],
+        "required": ["actionable", "summary", "completes_thread_tasks", "tasks", "unresolved"],
         "additionalProperties": False,
     }
 
@@ -467,13 +480,14 @@ class ClaudeClassifier:
             raise AIClassificationError("AI_INVALID_RESPONSE") from None
 
         required = {"actionable", "summary", "completes_thread_tasks", "tasks"}
-        if (not isinstance(data, dict) or set(data) != required
+        if (not isinstance(data, dict) or set(data) != required | {"unresolved"}
                 or type(data["actionable"]) is not bool
                 or type(data["completes_thread_tasks"]) is not bool
                 or not isinstance(data["summary"], str)
                 or not data["summary"].strip() or len(data["summary"]) > 1000
                 or not isinstance(data["tasks"], list)
-                or data["actionable"] != bool(data["tasks"])):
+                or not isinstance(data.get("unresolved", []), list)
+                or data["actionable"] != bool(data["tasks"] or data.get("unresolved", []))):
             raise AIClassificationError("AI_INVALID_RESPONSE") from None
         if data["completes_thread_tasks"] and sender_staff is None:
             raise AIClassificationError("AI_INVALID_RESPONSE") from None
@@ -483,7 +497,26 @@ class ClaudeClassifier:
             "due_reason", "estimated_hours", "category",
         }
         tasks = []
-        identities = set()
+        identities = {}
+        unresolved_candidates = []
+        for item in data.get("unresolved", []):
+            keys = {"title", "description", "priority", "due_date", "due_reason", "reason"}
+            if (not isinstance(item, dict) or set(item) != keys
+                    or not isinstance(item["title"], str) or not item["title"].strip() or len(item["title"]) > 140
+                    or not isinstance(item["description"], str) or len(item["description"]) > 2000
+                    or item["priority"] not in PRIORITIES
+                    or not isinstance(item["due_date"], str) or not isinstance(item["due_reason"], str)
+                    or not isinstance(item["reason"], str) or not item["reason"].strip() or len(item["reason"]) > 1000):
+                raise AIClassificationError("AI_INVALID_RESPONSE") from None
+            try:
+                if item["due_date"] and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["due_date"]):
+                    raise ValueError
+                due = date.fromisoformat(item["due_date"]) if item["due_date"] else None
+            except ValueError:
+                raise AIClassificationError("AI_INVALID_RESPONSE") from None
+            draft = TaskDraft(item["title"].strip(), None, item["description"], item["priority"],
+                              due, item["due_reason"].strip(), None, "", item["reason"].strip())
+            unresolved_candidates.append(draft)
         for item in data["tasks"]:
             if not isinstance(item, dict) or set(item) != task_keys:
                 raise AIClassificationError("AI_INVALID_RESPONSE") from None
@@ -510,13 +543,11 @@ class ClaudeClassifier:
                     pass
             if (not isinstance(title, str) or not title.strip() or len(title) > 140
                     or not isinstance(description, str) or len(description) > 2000
-                    or not isinstance(assignee, str) or assignee not in self.eligible_staff
+                    or not isinstance(assignee, str)
                     or priority not in PRIORITIES
                     or not isinstance(due_text, str) or not isinstance(due_reason, str)
                     or not isinstance(category, str) or len(category) > 100
                     or not valid_hours):
-                if isinstance(assignee, str) and assignee not in self.eligible_staff:
-                    raise ValueError("AI returned an ineligible task assignee")
                 raise AIClassificationError("AI_INVALID_RESPONSE") from None
             due = None
             if due_text:
@@ -537,23 +568,49 @@ class ClaudeClassifier:
 
             context = f"{title}\n{description}"
             preferred = mail.to + mail.delivered_to
+            canonical_assignees = {email.casefold(): email for email in self.eligible_staff}
+            assignee = canonical_assignees.get(assignee.strip().casefold(), "") if isinstance(assignee, str) else ""
             match = self.dir.best_match(context, list(self.eligible_staff.values()), preferred)
-            if match is None or match.email != assignee:
-                raise ValueError("AI returned an irrelevant or ambiguous task assignee")
-            identity = (assignee, title.strip().casefold())
-            if identity in identities:
-                raise AIClassificationError("AI_INVALID_RESPONSE") from None
-            identities.add(identity)
+            candidate = TaskDraft(title.strip(), assignee or None, description, priority, due,
+                                  due_reason.strip(), float(hours), category.strip())
+            identity = _task_identity(candidate)
+            if not assignee or match is None or match.email != assignee:
+                reason = "The proposed assignee is not active and eligible." if assignee not in self.eligible_staff else \
+                         "No unique eligible assignee matches the documented responsibility."
+                unresolved_candidates.append(TaskDraft(title.strip(), None, description, priority, due,
+                                                       due_reason.strip(), float(hours), category.strip(), reason))
+                continue
+            prior_assignee = identities.get(identity)
+            if prior_assignee is not None:
+                if prior_assignee != assignee:
+                    raise AIClassificationError("AI_INVALID_RESPONSE") from None
+                continue
+            identities[identity] = assignee
             tasks.append(TaskDraft(
                 title=title.strip(), assignee=assignee, description=description,
                 priority=priority, due_date=due, due_reason=due_reason.strip(),
                 estimated_hours=float(hours), category=category.strip(),
             ))
+        unresolved = []
+        unresolved_identities = set()
+        for draft in unresolved_candidates:
+            identity = _task_identity(draft)
+            if identity not in identities and identity not in unresolved_identities:
+                unresolved_identities.add(identity)
+                unresolved.append(draft)
         completion = data["completes_thread_tasks"] and sender_staff is not None and _clear_completion(
             _current_message_text(mail.body)[:600]
         )
         return Classification(data["actionable"], data["summary"].strip(), tasks,
-                              completion, engine=self.name)
+                              completion, engine=self.name, unresolved=unresolved)
+
+
+def _task_identity(draft: TaskDraft) -> tuple:
+    """Normalize duplicate model output while retaining materially distinct work."""
+    normalize = lambda value: " ".join((value or "").casefold().split())
+    return (normalize(draft.title), normalize(draft.description),
+            draft.due_date.isoformat() if draft.due_date else "",
+            normalize(draft.due_reason))
 
 
 class AIClassificationError(RuntimeError):

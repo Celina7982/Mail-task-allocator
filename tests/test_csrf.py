@@ -82,16 +82,19 @@ def actions(tid, lid):
         "/staff/staff@example.test/leave": {"start_date": "2099-03-01"},
         f"/leave/{lid}/delete": {},
         "/org/import": {"cancel": "1"},
+        "/admin/reviews/1/assign": {"staff_email": "staff@example.test", "reason": "Review"},
+        "/admin/reviews/1/dismiss": {"reason": "Review"},
     }
 
 
-@pytest.mark.parametrize("action", range(9))
+@pytest.mark.parametrize("action", range(11))
 @pytest.mark.parametrize("bad_token", [None, "invalid-token-do-not-reflect"])
 def test_all_post_actions_reject_missing_or_invalid_tokens_without_changes(web, action, bad_token):
     app, client, conn, tid, lid, root, staff_file = web
     expected = {"/login", "/logout", "/tasks/new", "/task/<int:task_id>",
                 "/task/<int:task_id>/delegate", "/task/<int:task_id>/members",
-                "/staff/<email>/leave", "/leave/<int:leave_id>/delete", "/org/import"}
+                "/staff/<email>/leave", "/leave/<int:leave_id>/delete", "/org/import",
+                "/admin/reviews/<int:review_id>/assign", "/admin/reviews/<int:review_id>/dismiss"}
     assert {rule.rule for rule in app.url_map.iter_rules() if "POST" in rule.methods} == expected
     before = list(conn.iterdump())
     staff_before = staff_file.read_bytes()

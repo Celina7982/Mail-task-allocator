@@ -7,10 +7,12 @@ import importlib.machinery
 import importlib.util
 from pathlib import Path
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
 from mailtracker import db, restore, schema_migration
+from mailtracker import migration_authorization as migration_auth
 from mailtracker.schema_identity import (
     APPLICATION_ID,
     CURRENT_SCHEMA_VERSION,
@@ -377,3 +379,124 @@ def test_fresh_schema_primitive_requires_transaction_and_rolls_back(tmp_path, mo
     initialized = db.connect(str(path))
     initialized.close()
     _assert_current(path)
+
+
+def test_exact_v3_review_migration_preserves_rows_and_graph_cursor(tmp_path):
+    path = tmp_path / "v3-current.db"
+    connection = db.connect(str(path))
+    with connection:
+        connection.execute("INSERT INTO emails(message_id,subject) VALUES('v3@example.test','Keep')")
+        connection.execute("""INSERT INTO graph_delta_cursors(tenant_id,mailbox,folder,state_version,state_kind,
+            cursor_url,revision,initial_cutoff_utc,active_cycle_cutoff_utc,created_at,updated_at)
+            VALUES('tenant','mailbox','inbox',1,'DELTA','https://graph.invalid/delta',3,
+            '2026-12-01T10:00:00Z','2026-12-01T09:00:00Z','now','now')""")
+        connection.execute("DROP TABLE admin_task_review_events")
+        connection.execute("DROP TABLE admin_task_reviews")
+        connection.execute("PRAGMA application_id = 1096174924")
+        connection.execute("PRAGMA user_version = 3")
+    expected = inspect_schema_identity(connection)
+    assert expected.kind is SchemaIdentityKind.MARKED_HISTORICAL
+    assert expected.profile == "current-v3"
+    connection.execute("BEGIN IMMEDIATE")
+    schema_migration._migrate_v3_in_transaction(connection, expected)
+    connection.commit()
+    assert inspect_schema_identity(connection).kind is SchemaIdentityKind.MARKED_CURRENT
+    assert connection.execute("SELECT subject FROM emails").fetchone()[0] == "Keep"
+    assert tuple(connection.execute("SELECT revision,cursor_url FROM graph_delta_cursors").fetchone()) == (3, "https://graph.invalid/delta")
+    assert connection.execute("SELECT count(*) FROM admin_task_reviews").fetchone()[0] == 0
+    assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    connection.close()
+
+
+def test_v3_review_migration_failure_rolls_back(tmp_path, monkeypatch):
+    path = tmp_path / "v3-rollback.db"
+    connection = db.connect(str(path))
+    with connection:
+        connection.execute("DROP TABLE admin_task_review_events")
+        connection.execute("DROP TABLE admin_task_reviews")
+        connection.execute("PRAGMA application_id = 1096174924")
+        connection.execute("PRAGMA user_version = 3")
+    expected = inspect_schema_identity(connection)
+    original = schema_migration._execute_complete_statements
+    def fail_after_schema(conn, script):
+        original(conn, script)
+        raise RuntimeError("injected migration failure")
+    monkeypatch.setattr(schema_migration, "_execute_complete_statements", fail_after_schema)
+    connection.execute("BEGIN IMMEDIATE")
+    with pytest.raises(RuntimeError, match="injected"):
+        schema_migration._migrate_v3_in_transaction(connection, expected)
+    connection.rollback()
+    monkeypatch.setattr(schema_migration, "_execute_complete_statements", original)
+    assert inspect_schema_identity(connection).profile == "current-v3"
+    assert connection.execute("SELECT 1 FROM sqlite_master WHERE name='admin_task_reviews'").fetchone() is None
+    connection.close()
+
+
+def test_authorized_v3_staging_migration_preserves_data_and_rejects_mismatch(tmp_path, monkeypatch):
+    path = tmp_path / "authorized-v3-stage.db"
+    connection = db.connect(str(path))
+    with connection:
+        connection.execute("INSERT INTO emails(message_id,subject) VALUES('approved-v3@example.test','Preserve')")
+        connection.execute("INSERT INTO graph_delta_cursors(tenant_id,mailbox,folder,state_version,state_kind,"
+            "cursor_url,revision,initial_cutoff_utc,active_cycle_cutoff_utc,created_at,updated_at) "
+            "VALUES('00000000-0000-0000-0000-000000000001','shared@example.test','inbox',1,'INITIAL',"
+            "'https://graph.microsoft.com/v1.0/users/shared@example.test/mailFolders/inbox/messages/delta',7,"
+            "'2026-12-01T10:00:00Z','2026-12-01T09:00:00Z','now','now')")
+        connection.execute("DROP TABLE admin_task_review_events")
+        connection.execute("DROP TABLE admin_task_reviews")
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.execute("PRAGMA user_version=3")
+    connection.close()
+    with closing(sqlite3.connect(path)) as standalone:
+        standalone.execute("PRAGMA journal_mode=DELETE")
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+    identity = inspect_schema_identity(sqlite3.connect(path))
+    record = migration_auth.MigrationApprovalRecord(
+        source_file_identity=migration_auth.source_file_identity(path),
+        source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        expected_application_id=APPLICATION_ID, expected_schema_version=3,
+        schema_fingerprint=identity.fingerprint, selected_profile="current-v3",
+        operation=migration_auth.CURRENT_SCHEMA_MIGRATION, target_schema_version=CURRENT_SCHEMA_VERSION,
+        operator_identifier="synthetic-operator", approval_reference="SYNTHETIC-APPROVAL",
+        approved_at_utc="2026-12-11T10:00:00Z",
+        provenance_acknowledgement=migration_auth.PROVENANCE_ACKNOWLEDGEMENT)
+    migration_auth.validate_approval_record(record, path)
+    invalid_records = [
+        replace(record, source_sha256="0" * 64),
+        replace(record, operation=migration_auth.LEGACY_MIGRATION),
+        replace(record, selected_profile="legacy-core-v1"),
+        replace(record, expected_application_id=APPLICATION_ID + 1),
+    ]
+    for invalid in invalid_records:
+        with pytest.raises(restore.RestorePreparationError):
+            restore.migrate_v3_staging(path, invalid)
+        with closing(sqlite3.connect(path)) as unchanged:
+            assert inspect_schema_identity(unchanged).profile == "current-v3"
+    original_execute = schema_migration._execute_complete_statements
+    def fail_after_v4_ddl(connection, script):
+        original_execute(connection, script)
+        raise RuntimeError("synthetic staged migration interruption")
+    monkeypatch.setattr(schema_migration, "_execute_complete_statements", fail_after_v4_ddl)
+    with pytest.raises(RuntimeError, match="synthetic staged"):
+        restore.migrate_v3_staging(path, record)
+    monkeypatch.setattr(schema_migration, "_execute_complete_statements", original_execute)
+    with closing(sqlite3.connect(path)) as rolled_back:
+        assert inspect_schema_identity(rolled_back).profile == "current-v3"
+    restore.migrate_v3_staging(path, record)
+    _assert_current(path)
+    with closing(sqlite3.connect(path)) as check:
+        assert check.execute("SELECT subject FROM emails").fetchone()[0] == "Preserve"
+        assert tuple(check.execute("SELECT revision,cursor_url FROM graph_delta_cursors").fetchone()) == (
+            7, "https://graph.microsoft.com/v1.0/users/shared@example.test/mailFolders/inbox/messages/delta")
+    backup_path = tmp_path / "v4-backups"
+    backup_path.mkdir()
+    artifact = restore.backup.create_backup(path, backup_path)
+    assert restore.backup.verify_backup_profile(artifact) == "current"
+    restored = restore.prepare_restore(artifact, tmp_path / "v4-restored.db")
+    assert restore.backup.verify_backup_profile(restored) == "current"
+    with closing(sqlite3.connect(restored)) as restored_db:
+        assert restored_db.execute("SELECT subject FROM emails").fetchone()[0] == "Preserve"
+        assert tuple(restored_db.execute("SELECT revision,cursor_url FROM graph_delta_cursors").fetchone()) == (
+            7, "https://graph.microsoft.com/v1.0/users/shared@example.test/mailFolders/inbox/messages/delta")

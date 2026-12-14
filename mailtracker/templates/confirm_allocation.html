@@ -6,7 +6,7 @@
   <p style="margin-top:0"><b>{{ target.name }}</b> doesn't have time for <b>{{ t.title }}</b> before it's due on <b>{{ t.due_date|nice_date }}</b>.</p>
   <p>{{ target.name.split()[0] }} has <b>{{ a.free }}h</b> free before then ({{ a.capacity|round(1) }}h of working time, {{ a.committed|round(1) }}h already committed). This task needs <b>{{ t.estimated_hours }}h</b>.</p>
 
-  {% macro hidden() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% for k, vals in fields.items() if k != 'csrf_token' %}{% for v in vals %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endfor %}{% endmacro %}
+  {% macro hidden() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% for k, vals in fields.items() if k not in ('csrf_token', 'staff_email') %}{% for v in vals %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}{% endfor %}{% endmacro %}
 
   {% if cands %}
   <h2>Team members who have room</h2>
@@ -29,6 +29,11 @@
     <input type="hidden" name="staff_email" value="{{ target.email }}"><input type="hidden" name="override" value="1">
     <button type="submit" style="background:transparent;color:var(--red);border:1px solid var(--red)">Allocate anyway (overloads {{ target.name.split()[0] }})</button>
   </form>
-  <p><a href="{{ request.referrer or url_for('home') }}">Cancel</a></p>
+  {% if action.startswith('/admin/reviews/') %}
+  <form class="inline" method="post" action="{{ action }}">{{ hidden() }}
+    <input type="hidden" name="cancel" value="1">
+    <button type="submit" style="background:transparent;color:var(--ink);border-color:var(--line)">Cancel</button>
+  </form>
+  {% else %}<p><a href="{{ request.referrer or url_for('home') }}">Cancel</a></p>{% endif %}
 </div>
 {% endblock %}

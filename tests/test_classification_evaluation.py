@@ -39,6 +39,8 @@ class MockMessages:
 
 
 def mock_client(payload):
+    payload = copy.deepcopy(payload)
+    payload.setdefault("unresolved", [])
     messages = MockMessages(payload)
     return SimpleNamespace(beta=SimpleNamespace(messages=messages)), messages
 
@@ -74,8 +76,10 @@ def test_equal_responsibility_is_not_guessed():
         Staff("Network Two", "two@example.test", job_description="Repairs office networks.", functions=["network"]),
     ])
     result = RuleClassifier(directory).classify(parsed(case))
-    assert result.actionable is False
+    assert result.actionable is True
     assert result.tasks == []
+    assert len(result.unresolved) == 1
+    assert result.unresolved[0].title == "Network repair"
 
 
 def test_claude_task_enum_case_variants_canonicalize_to_configured_values():
@@ -168,10 +172,13 @@ def test_ambiguous_assignment_summary_is_persisted_for_admin_review():
     case = next(case for case in DATASET["live_evaluation"]["cases"]
                 if case["id"] == "ambiguous_endpoint_assignment")
     payload = {
-        "actionable": False,
+        "actionable": True,
         "summary": "Actionable network request; no unique owner, administrator review required.",
         "completes_thread_tasks": False,
         "tasks": [],
+        "unresolved": [{"title": "Review network ownership", "description": "Confirm accountable owner.",
+                        "priority": "normal", "due_date": "", "due_reason": "",
+                        "reason": "No unique responsibility match."}],
     }
     client, _ = mock_client(payload)
     directory = Directory([Staff(**item) for item in DATASET["live_evaluation"]["staff"]])
@@ -184,10 +191,11 @@ def test_ambiguous_assignment_summary_is_persisted_for_admin_review():
         stored = conn.execute(
             "SELECT summary,actionable,recovery_state FROM emails"
         ).fetchone()
-        assert stored["actionable"] == 0
-        assert stored["recovery_state"] == "COMPLETED"
+        assert stored["actionable"] == 1
+        assert stored["recovery_state"] == "REVIEW_REQUIRED"
         assert "administrator review required" in stored["summary"]
         assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM admin_task_reviews").fetchone()[0] == 1
     finally:
         conn.close()
 
@@ -238,7 +246,7 @@ def test_partial_completion_is_not_confirmed():
 
 def test_model_partial_completion_flag_is_overridden():
     case = next(case for case in DATASET["cases"] if case["kind"] == "partial_completion")
-    payload = {"actionable": False, "summary": "Partial progress", "completes_thread_tasks": True, "tasks": []}
+    payload = {"actionable": False, "summary": "Partial progress", "completes_thread_tasks": True, "tasks": [], "unresolved": []}
     client, _ = mock_client(payload)
     result = ClaudeClassifier(staff_directory(), client=client).classify(parsed(case))
     assert result.completes_thread_tasks is False
@@ -315,8 +323,40 @@ def test_irrelevant_or_ambiguous_ai_assignee_is_rejected():
     payload = copy.deepcopy(case["mock_output"])
     payload["tasks"][0]["assignee_email"] = "johan@avemel.com"
     client, _ = mock_client(payload)
-    with pytest.raises(ValueError, match="irrelevant or ambiguous"):
+    result = ClaudeClassifier(staff_directory(), client=client).classify(parsed(case))
+    assert result.tasks
+    assert result.unresolved
+
+
+def test_ai_preserves_assigned_items_and_structured_unresolved_item():
+    case = next(case for case in DATASET["cases"] if case["id"] == "multiple_independent_requests")
+    payload = copy.deepcopy(case["mock_output"])
+    payload["tasks"][1]["assignee_email"] = "unknown@example.test"
+    client, _ = mock_client(payload)
+    result = ClaudeClassifier(staff_directory(), client=client).classify(parsed(case))
+    assert len(result.tasks) == 1
+    assert len(result.unresolved) == 1
+    item = result.unresolved[0]
+    assert item.assignee is None and item.title == payload["tasks"][1]["title"]
+    assert item.description == payload["tasks"][1]["description"]
+    assert item.priority == payload["tasks"][1]["priority"]
+    assert item.due_date.isoformat() == payload["tasks"][1]["due_date"]
+    assert item.due_reason == payload["tasks"][1]["due_reason"]
+    assert item.unresolved_reason
+
+
+def test_malformed_unresolved_due_date_uses_ai_invalid_response_policy():
+    case = next(case for case in DATASET["cases"] if case["kind"] == "mocked_claude")
+    payload = copy.deepcopy(case["mock_output"])
+    payload["actionable"] = True
+    payload["tasks"] = []
+    payload["unresolved"] = [{"title": "Submit return", "description": "Submit tax return",
+        "priority": "high", "due_date": "2026-02-30", "due_reason": "by 30 February",
+        "reason": "No unique owner."}]
+    client, _ = mock_client(payload)
+    with pytest.raises(AIClassificationError) as error:
         ClaudeClassifier(staff_directory(), client=client).classify(parsed(case))
+    assert error.value.code == "AI_INVALID_RESPONSE"
 
 
 def test_invalid_ai_response_is_retained_without_task_writes():

@@ -67,6 +67,7 @@ pre.mail{white-space:pre-wrap;background:var(--chip);padding:12px;border-radius:
   {% if g.user.role in ('admin','manager') %}<a href="{{ url_for('new_task') }}">New task</a>{% endif %}
   <a href="{{ url_for('org_chart') }}">Organogram</a>
   {% if g.user.role == 'admin' %}<a href="{{ url_for('emails') }}">Mail log</a>{% endif %}
+  {% if g.user.role == 'admin' %}<a href="{{ url_for('admin_reviews') }}">Task reviews</a>{% endif %}
   <a href="{{ url_for('export') }}">Export CSV</a>
   <span class="sp"></span>
   <span class="muted">{{ g.user.name }} ({{ g.user.role }})</span>

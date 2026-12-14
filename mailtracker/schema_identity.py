@@ -18,24 +18,28 @@ from typing import Mapping
 APPLICATION_ID = 0x41564D4C
 LEGACY_CORE_VERSION = 1
 LEGACY_INGESTION_VERSION = 2
-CURRENT_SCHEMA_VERSION = 3
+LEGACY_CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 # Fingerprints use the same sqlite_master projection and JSON encoding as the
 # existing backup verifier. The legacy hashes are from archived db.py files;
-# the current hash is from the protected tenant-aware db.py schema.
+# schema v3 is retained as a historical profile; current is canonical schema v4.
 LEGACY_CORE_FINGERPRINT = "50aeefbb99cb93dcd7ebf1560189afd3c2ddd0d93206d7f59e4b8171bd6cd45c"
 LEGACY_INGESTION_FINGERPRINT = "500db5997474d4292d64bb0c45885b2c121c0cda23f523efb79d8a9b612c7e29"
-CURRENT_SCHEMA_FINGERPRINT = "6e5d72bf039b57bfd61efc6bdb54001573cc974a370b0bf085ab909b663757ad"
+SCHEMA_V3_FINGERPRINT = "6e5d72bf039b57bfd61efc6bdb54001573cc974a370b0bf085ab909b663757ad"
+CURRENT_SCHEMA_FINGERPRINT = "3dbc460125003f5fa9e3953d2c4b7118850005eba51a731aa36d415285113c11"
 
 SCHEMA_FINGERPRINTS: Mapping[int, str] = MappingProxyType({
     LEGACY_CORE_VERSION: LEGACY_CORE_FINGERPRINT,
     LEGACY_INGESTION_VERSION: LEGACY_INGESTION_FINGERPRINT,
     CURRENT_SCHEMA_VERSION: CURRENT_SCHEMA_FINGERPRINT,
+    LEGACY_CURRENT_SCHEMA_VERSION: SCHEMA_V3_FINGERPRINT,
 })
 PROFILE_NAMES: Mapping[int, str] = MappingProxyType({
     LEGACY_CORE_VERSION: "legacy-core-v1",
     LEGACY_INGESTION_VERSION: "legacy-ingestion-v1",
     CURRENT_SCHEMA_VERSION: "current",
+    LEGACY_CURRENT_SCHEMA_VERSION: "current-v3",
 })
 
 
@@ -142,7 +146,7 @@ def inspect_schema_identity(connection: sqlite3.Connection) -> SchemaIdentity:
             if fingerprint == CURRENT_SCHEMA_FINGERPRINT
             else SchemaIdentityKind.DAMAGED_OR_MISMATCHED
         )
-    elif user_version in (LEGACY_CORE_VERSION, LEGACY_INGESTION_VERSION):
+    elif user_version in (LEGACY_CORE_VERSION, LEGACY_INGESTION_VERSION, LEGACY_CURRENT_SCHEMA_VERSION):
         kind = (
             SchemaIdentityKind.MARKED_HISTORICAL
             if fingerprint == SCHEMA_FINGERPRINTS[user_version]

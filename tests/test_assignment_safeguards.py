@@ -85,6 +85,7 @@ def fake_client(assignee):
             "actionable": True,
             "summary": "Network repair requested",
             "completes_thread_tasks": False,
+            "unresolved": [],
             "tasks": [{
                 "title": "Repair network",
                 "description": "Repair the network",
@@ -114,6 +115,95 @@ def fake_client(assignee):
     )
 
     return client, calls
+
+
+def test_claude_rejects_duplicate_assigned_but_preserves_distinct_tasks(staff):
+    client, _ = fake_client(WORKER)
+    create = client.beta.messages.create
+    def with_duplicates(**kwargs):
+        response = create(**kwargs)
+        payload = json.loads(response.content[0].text)
+        duplicate = dict(payload["tasks"][0])
+        distinct = dict(duplicate, title="Replace network router", description="Replace the failing router")
+        payload["tasks"] += [duplicate, distinct]
+        response.content[0].text = json.dumps(payload)
+        return response
+    client.beta.messages.create = with_duplicates
+    result = ClaudeClassifier(Directory(staff), client=client).classify(make_mail())
+    assert len(result.tasks) == 2
+    assert result.tasks[0].title == "Repair network"
+    assert result.tasks[1].title == "Replace network router"
+
+
+@pytest.mark.parametrize("invalid_first", [True, False], ids=["invalid-first", "valid-first"])
+def test_invalid_assignment_duplicate_cannot_suppress_valid_assignment(staff, invalid_first):
+    client, _ = fake_client(WORKER)
+    create = client.beta.messages.create
+    def duplicate_with_invalid(**kwargs):
+        response = create(**kwargs)
+        payload = json.loads(response.content[0].text)
+        valid = dict(payload["tasks"][0])
+        invalid = dict(valid, assignee_email=UNKNOWN)
+        payload["tasks"] = [invalid, valid] if invalid_first else [valid, invalid]
+        response.content[0].text = json.dumps(payload)
+        return response
+    client.beta.messages.create = duplicate_with_invalid
+    result = ClaudeClassifier(Directory(staff), client=client).classify(make_mail())
+    assert len(result.tasks) == 1
+    assert result.tasks[0].assignee == WORKER
+    assert result.unresolved == []
+
+
+def test_conflicting_valid_duplicate_ownership_fails_closed(staff, monkeypatch):
+    client, _ = fake_client(WORKER)
+    create = client.beta.messages.create
+    def conflicting(**kwargs):
+        response = create(**kwargs)
+        payload = json.loads(response.content[0].text)
+        first = dict(payload["tasks"][0])
+        second = dict(first, assignee_email=MANAGER)
+        payload["tasks"] = [first, second]
+        response.content[0].text = json.dumps(payload)
+        return response
+    client.beta.messages.create = conflicting
+    directory = Directory(staff)
+    assignments = iter((directory.by_email[WORKER], directory.by_email[MANAGER]))
+    monkeypatch.setattr(directory, "best_match", lambda *args, **kwargs: next(assignments))
+    with pytest.raises(AIClassificationError) as error:
+        ClaudeClassifier(directory, client=client).classify(make_mail())
+    assert error.value.code == "AI_INVALID_RESPONSE"
+
+
+def test_claude_deduplicates_assigned_and_unresolved_same_instruction(staff):
+    client, _ = fake_client(WORKER)
+    create = client.beta.messages.create
+    def mixed_duplicate(**kwargs):
+        response = create(**kwargs)
+        payload = json.loads(response.content[0].text)
+        payload["unresolved"] = [{"title": "Repair network", "description": "Repair the network",
+            "priority": "normal", "due_date": "", "due_reason": "",
+            "reason": "No unique owner."}]
+        response.content[0].text = json.dumps(payload)
+        return response
+    client.beta.messages.create = mixed_duplicate
+    result = ClaudeClassifier(Directory(staff), client=client).classify(make_mail())
+    assert len(result.tasks) == 1
+    assert result.unresolved == []
+
+
+def test_missing_unresolved_field_is_rejected(staff):
+    client, _ = fake_client(WORKER)
+    create = client.beta.messages.create
+    def missing(**kwargs):
+        response = create(**kwargs)
+        payload = json.loads(response.content[0].text)
+        payload.pop("unresolved")
+        response.content[0].text = json.dumps(payload)
+        return response
+    client.beta.messages.create = missing
+    with pytest.raises(AIClassificationError) as error:
+        ClaudeClassifier(Directory(staff), client=client).classify(make_mail())
+    assert error.value.code == "AI_INVALID_RESPONSE"
 
 
 @pytest.mark.parametrize(
@@ -175,19 +265,20 @@ def test_claude_directory_and_schema_restrictions(staff):
     assert set(allowed) == {MANAGER, WORKER, OTHER}
 
 
-@pytest.mark.parametrize(
-    "assignee",
-    [INACTIVE, EMPTY, UNKNOWN],
-)
-def test_claude_rejects_ineligible_assignee(staff, assignee):
+@pytest.mark.parametrize("assignee", [INACTIVE, EMPTY, UNKNOWN])
+def test_claude_retains_ineligible_assignment_as_unresolved(staff, assignee):
     client, calls = fake_client(assignee)
 
     classifier = ClaudeClassifier(
         Directory(staff), client=client
     )
 
-    with pytest.raises(ValueError, match="ineligible"):
-        classifier.classify(make_mail())
+    result = classifier.classify(make_mail())
+    assert result.actionable is True
+    assert result.tasks == []
+    assert len(result.unresolved) == 1
+    assert result.unresolved[0].assignee is None
+    assert result.unresolved[0].title == "Repair network"
 
     assert len(calls) == 1
 
@@ -327,7 +418,7 @@ def test_database_inactive_employee_rejected(pipeline):
         )
 
 
-def test_invalid_assignment_retained_for_retry(pipeline, monkeypatch):
+def test_invalid_assignment_is_retained_for_admin_review(pipeline, monkeypatch):
     class RetryClock:
         current = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -358,8 +449,7 @@ def test_invalid_assignment_retained_for_retry(pipeline, monkeypatch):
 
     mail = make_mail()
 
-    with pytest.raises(ValueError):
-        pipeline.ingest(mail)
+    assert pipeline.ingest(mail) == []
 
     count = pipeline.conn.execute(
         "SELECT COUNT(*) FROM tasks"
@@ -375,33 +465,13 @@ def test_invalid_assignment_retained_for_retry(pipeline, monkeypatch):
 
     assert stored is not None
     assert stored["processed_at"] is None
-    assert stored["error"]
-    retry_at = stored["next_retry_at"]
-    assert stored["recovery_state"] == "RETRY_WAIT"
-    assert retry_at is not None
-
+    assert stored["error"] is None
+    assert stored["recovery_state"] == "REVIEW_REQUIRED"
+    assert stored["next_retry_at"] is None
+    email_id = pipeline.conn.execute("SELECT id FROM emails WHERE message_id=?", (mail.message_id,)).fetchone()[0]
+    review = pipeline.conn.execute("SELECT title,status FROM admin_task_reviews WHERE email_id=?",
+                                   (email_id,)).fetchone()
+    assert tuple(review) == ("Repair network", "PENDING")
     with pytest.raises(ProcessingDeferredError) as deferred:
         pipeline.ingest(mail)
-    assert deferred.value.reason == "RETRY_NOT_DUE"
-    assert deferred.value.next_retry_at == retry_at
-
-    client, _ = fake_client(WORKER)
-
-    pipeline.classifier = ClaudeClassifier(
-        pipeline.dir, client=client
-    )
-
-    clock.current = datetime.fromisoformat(retry_at).astimezone(timezone.utc)
-    created = pipeline.ingest(mail)
-
-    assert len(created) == 1
-
-    stored = pipeline.conn.execute(
-        "SELECT processed_at, error FROM emails "
-        "WHERE message_id=?",
-        (mail.message_id,),
-    ).fetchone()
-
-    assert stored["processed_at"] is not None
-    assert stored["error"] is None
-    assert pipeline.ingest(mail) == []
+    assert deferred.value.reason == "MANUAL_REVIEW_REQUIRED"

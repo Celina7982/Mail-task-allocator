@@ -32,10 +32,11 @@ from .schema_identity import (
 
 LEGACY_MIGRATION: Final = "LEGACY_MIGRATION"
 UNMARKED_CURRENT_ADOPTION: Final = "UNMARKED_CURRENT_ADOPTION"
+CURRENT_SCHEMA_MIGRATION: Final = "CURRENT_SCHEMA_MIGRATION"
 PROVENANCE_ACKNOWLEDGEMENT: Final = (
     "I acknowledge that provenance is asserted and not independently proven."
 )
-_SUPPORTED_OPERATIONS: Final = frozenset((LEGACY_MIGRATION, UNMARKED_CURRENT_ADOPTION))
+_SUPPORTED_OPERATIONS: Final = frozenset((LEGACY_MIGRATION, UNMARKED_CURRENT_ADOPTION, CURRENT_SCHEMA_MIGRATION))
 _SIDECAR_SUFFIXES: Final = ("-wal", "-shm", "-journal")
 _SHA256_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 _HEX_FINGERPRINT_RE: Final = re.compile(r"^[0-9a-f]{64}$")
@@ -238,6 +239,12 @@ def _validate_operation_identity(
             _fail("Legacy source markers do not match the selected profile")
         if identity.fingerprint != SCHEMA_FINGERPRINTS[profile_versions[record.selected_profile]]:
             _fail("Legacy source fingerprint does not match the selected profile")
+    elif record.operation == CURRENT_SCHEMA_MIGRATION:
+        if (identity.kind is not SchemaIdentityKind.MARKED_HISTORICAL
+                or identity.profile != "current-v3"
+                or identity.user_version != 3
+                or identity.application_id != APPLICATION_ID):
+            _fail("Current schema migration requires the exact marked v3 source")
     elif record.operation == UNMARKED_CURRENT_ADOPTION:
         if (
             record.selected_profile != "current"

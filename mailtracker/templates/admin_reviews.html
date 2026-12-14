@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Administrator task reviews{% endblock %}
+{% block content %}
+<h1>Administrator task reviews</h1>
+<p class="muted">Actionable email items without a validated staff assignment.</p>
+<h2>Pending</h2>
+{% for r in pending %}
+<section class="card" aria-labelledby="review-{{ r.id }}">
+  <h2 id="review-{{ r.id }}">{{ r.title }}</h2>
+  <p><strong>{{ r.subject }}</strong> · {{ r.sender_name or r.sender }} · {{ r.received_at }}</p>
+  <p>{{ r.description }}</p><p>Priority: {{ r.priority }}{% if r.due_date %} · Due {{ r.due_date }} ({{ r.due_reason }}){% endif %}</p>
+  <p><strong>Assignment issue:</strong> {{ r.unresolved_reason }}</p>
+  <details><summary>Original email context</summary><p>To: {{ r.recipients }}</p><pre class="mail">{{ r.body }}</pre></details>
+  <form method="post" action="{{ url_for('review_assign', review_id=r.id) }}" class="row">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Active assignee<select name="staff_email" required><option value="">Choose…</option>{% for p in people %}<option value="{{ p.email }}">{{ p.name }} ({{ p.email }})</option>{% endfor %}</select></label>
+    <label>Decision reason<textarea name="reason" maxlength="1000" required></textarea></label><button type="submit">Assign task</button>
+  </form>
+  <form method="post" action="{{ url_for('review_dismiss', review_id=r.id) }}" class="row">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Dismissal reason<textarea name="reason" maxlength="1000" required></textarea></label><button type="submit">Dismiss item</button>
+  </form>
+</section>
+{% else %}<p class="muted">No pending reviews.</p>{% endfor %}
+<h2>Decision history</h2>
+<div class="scroll"><table class="tbl"><thead><tr><th>When</th><th>Item</th><th>Source</th><th>Decision</th><th>Actor</th><th>Reason</th><th>Task</th></tr></thead><tbody>
+{% for r in history %}<tr><td>{{ r.decided_at }}</td><td>{{ r.title }}</td><td>{{ r.subject }} · {{ r.sender }}</td><td>{{ r.status|title }}</td><td>{{ r.actor_name }}</td><td>{{ r.decision_reason }}</td><td>{% if r.task_id %}<a href="{{ url_for('task', task_id=r.task_id) }}">#{{ r.task_id }} (decided: {{ r.decided_assignee }}; current: {{ r.staff_email }})</a>{% endif %}</td></tr>{% else %}<tr><td colspan="7">No decisions recorded.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

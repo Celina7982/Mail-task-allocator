@@ -208,7 +208,7 @@ def fake_client(text, stop="end_turn"):
 
 
 def test_claude_classifier_maps_output(directory):
-    client, msgs = fake_client('{"actionable": true, "summary": "quote", "completes_thread_tasks": false, "tasks": ['
+    client, msgs = fake_client('{"actionable": true, "summary": "quote", "completes_thread_tasks": false, "unresolved": [], "tasks": ['
                                '{"title": "Send quote", "description": "d", "assignee_email": "priya@avemel.com", '
                                '"priority": "high", "due_date": "2026-11-12", "due_reason": "by Thursday", '
                                '"estimated_hours": 3, "category": "sales"}]}')
